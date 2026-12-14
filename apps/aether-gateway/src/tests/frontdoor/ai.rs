@@ -726,23 +726,23 @@ async fn gateway_handles_public_openai_models_without_hitting_fallback_probe() {
 }
 
 #[test]
-fn gateway_serves_static_codex_catalog_for_any_client_version_and_rechecks_auth() {
+fn gateway_serves_authorized_codex_catalog_for_any_client_version_and_rechecks_auth() {
     std::thread::Builder::new()
-        .name("static-codex-model-catalog".to_string())
+        .name("authorized-codex-model-catalog".to_string())
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .expect("static Codex catalog test runtime should build")
-                .block_on(run_static_codex_model_catalog_scenario());
+                .expect("Codex catalog test runtime should build")
+                .block_on(run_authorized_codex_model_catalog_scenario());
         })
-        .expect("static Codex catalog test thread should spawn")
+        .expect("Codex catalog test thread should spawn")
         .join()
-        .expect("static Codex catalog test thread should finish");
+        .expect("Codex catalog test thread should finish");
 }
 
-async fn run_static_codex_model_catalog_scenario() {
+async fn run_authorized_codex_model_catalog_scenario() {
     const API_KEY: &str = "sk-static-codex-catalog";
     const KEY_ID: &str = "key-static-codex-catalog";
     const USER_ID: &str = "user-static-codex-catalog";
@@ -762,6 +762,10 @@ async fn run_static_codex_model_catalog_scenario() {
     );
     chat_only_snapshot.user_allowed_api_formats = Some(vec!["openai:chat".to_string()]);
     chat_only_snapshot.api_key_allowed_api_formats = Some(vec!["openai:chat".to_string()]);
+    let mut restricted = unrestricted_models_snapshot("key-restricted", "user-restricted");
+    restricted.api_key_allowed_models = Some(vec!["vip-coding".to_string()]);
+    let mut no_matches = unrestricted_models_snapshot("key-empty", "user-empty");
+    no_matches.user_allowed_models = Some(vec!["gpt-unknown".to_string()]);
     let auth_repository = Arc::new(InMemoryAuthApiKeySnapshotRepository::seed(vec![
         (
             Some(hash_api_key(API_KEY)),
@@ -771,17 +775,39 @@ async fn run_static_codex_model_catalog_scenario() {
             Some(hash_api_key("sk-static-catalog-chat-only")),
             chat_only_snapshot,
         ),
+        (Some(hash_api_key("sk-restricted")), restricted),
+        (Some(hash_api_key("sk-empty")), no_matches),
     ]));
-    // The static catalog must work without candidate/provider repositories or
-    // an upstream execution runtime, including when no models are configured.
-    // Attach the real frontend middleware so its SPA fallback cannot silently
-    // shadow the catalog or bypass the catalog's authentication checks.
+    let mut disabled = sample_codex_models_candidate_row("disabled", "disabled", "gpt-6.2-sol");
+    disabled.model_is_active = false;
+    let mut unavailable = sample_codex_models_candidate_row("offline", "offline", "gpt-6.2-sol");
+    unavailable.model_is_available = false;
+    let mut denied = sample_codex_models_candidate_row("denied", "denied", "gpt-6.2-sol");
+    denied.key_allowed_models = Some(vec![]);
+    let mut alias = sample_codex_models_candidate_row("vip", "vip-coding", "gpt-6.2-astra");
+    alias.model_provider_model_name = "default-name".to_string();
+    let candidates = Arc::new(InMemoryMinimalCandidateSelectionReadRepository::seed(vec![
+        sample_models_candidate_row("custom", "custom", "openai:responses", "gpt-6.2-sol", 10),
+        sample_codex_models_candidate_row("astra", "gpt-6.3-astra", "gpt-6.3-astra"),
+        sample_codex_models_candidate_row("first", "vip-coding", "gpt-unknown"),
+        alias,
+        sample_codex_models_candidate_row("vip2", "vip-coding", "gpt-6.2-astra"),
+        sample_codex_models_candidate_row("unknown", "gpt-unknown", "gpt-unknown"),
+        sample_codex_models_candidate_row("other", "gpt-6.1-sol", "claude-sonnet"),
+        sample_codex_models_candidate_row("review", "review", "codex-auto-review"),
+        disabled,
+        unavailable,
+        denied,
+    ]));
     let gateway = build_router_with_state(
         AppState::new()
             .expect("gateway should build")
-            .with_data_state_for_tests(GatewayDataState::with_auth_api_key_reader_for_tests(
-                auth_repository.clone(),
-            )),
+            .with_data_state_for_tests(
+                GatewayDataState::with_minimal_candidate_selection_and_auth_for_tests(
+                    candidates,
+                    auth_repository.clone(),
+                ),
+            ),
     );
     let gateway = crate::attach_static_frontend(gateway, &static_dir);
     let (gateway_url, gateway_handle) = start_server(gateway).await;
@@ -806,9 +832,27 @@ async fn run_static_codex_model_catalog_scenario() {
     let expected_models = expected["models"]
         .as_array()
         .expect("official Codex catalog should have a models array");
-    for slug in ["gpt-6.2-sol", "gpt-6.2-astra"] {
-        assert!(expected_models.iter().any(|model| model["slug"] == slug));
-    }
+    let template = |slug: &str| {
+        let mut card = expected_models
+            .iter()
+            .find(|model| model["slug"] == slug)
+            .unwrap()
+            .clone();
+        let fields = card.as_object_mut().unwrap();
+        fields.remove("id");
+        fields.remove("api_formats");
+        card
+    };
+    let mut alias_card = template("gpt-6.2-astra");
+    alias_card["slug"] = json!("vip-coding");
+    alias_card["display_name"] = json!("vip-coding");
+    let astra = template("gpt-6.3-astra");
+    assert!(astra["supported_reasoning_levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|level| level["effort"] == "persistent"));
+    let expected = json!({"models": [template("gpt-6.2-sol"), astra, alias_card]});
 
     for suffix in [
         "",
@@ -824,7 +868,7 @@ async fn run_static_codex_model_catalog_scenario() {
             .header("authorization", format!("Bearer {API_KEY}"))
             .send()
             .await
-            .expect("static Codex catalog request should complete");
+            .expect("Codex catalog request should complete");
         assert_eq!(response.status(), StatusCode::OK, "query: {suffix}");
         assert_eq!(
             response
@@ -837,11 +881,27 @@ async fn run_static_codex_model_catalog_scenario() {
         let payload: serde_json::Value = response
             .json()
             .await
-            .expect("static Codex catalog response should be JSON");
+            .expect("Codex catalog response should be JSON");
         assert_eq!(payload, expected, "query: {suffix}");
     }
 
     let models_url = format!("{gateway_url}/codex/models");
+    for (key, expected) in [
+        ("sk-restricted", json!({"models": [alias_card]})),
+        ("sk-empty", json!({"models": []})),
+    ] {
+        let response = client
+            .get(&models_url)
+            .bearer_auth(key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            expected
+        );
+    }
     for credential in [None, Some("Bearer sk-invalid-static-catalog")] {
         let mut request = client.get(&models_url);
         if let Some(credential) = credential {

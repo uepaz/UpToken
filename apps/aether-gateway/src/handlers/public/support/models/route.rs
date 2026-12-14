@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::future::Future;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aether_data_contracts::repository::candidate_selection::StoredMinimalCandidateSelectionRow;
@@ -15,7 +16,7 @@ use super::models_responses::{
     build_gemini_model_detail_response, build_gemini_models_list_response,
     build_models_auth_error_response, build_models_balance_denied_response,
     build_models_not_found_response, build_openai_model_detail_response,
-    build_openai_models_list_response, build_static_codex_models_list_response,
+    build_openai_models_list_response,
 };
 use super::models_shared::{
     filter_eligible_model_rows, filter_rows_for_models, models_api_format, models_detail_id,
@@ -124,6 +125,56 @@ fn is_codex_models_api_format(api_format: &str) -> bool {
 
 fn is_codex_provider_row(row: &StoredMinimalCandidateSelectionRow) -> bool {
     row.provider_type.trim().eq_ignore_ascii_case("codex")
+}
+
+fn local_codex_model_cards(rows: Vec<StoredMinimalCandidateSelectionRow>) -> Vec<Value> {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        models: Vec<Value>,
+    }
+    static TEMPLATES: LazyLock<Catalog> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("codex_models.json"))
+            .expect("embedded Codex catalog must be valid JSON")
+    });
+
+    let mut cards = Vec::new();
+    let mut body_size = r#"{"models":[]}"#.len();
+    let mut last_model = None;
+    for row in sort_model_rows(rows) {
+        if last_model.as_ref() == Some(&row.global_model_name) {
+            continue;
+        }
+        let Some((source, _)) = aether_scheduler_core::resolve_provider_model_name(
+            &row,
+            &row.global_model_name,
+            "openai:responses",
+        ) else {
+            continue;
+        };
+        if !source.starts_with("gpt-") {
+            continue;
+        }
+        let Some(mut card) = crate::ai_serving::project_codex_catalog_model_card(
+            &TEMPLATES.models,
+            &source,
+            &row.global_model_name,
+        ) else {
+            continue;
+        };
+        if source != row.global_model_name {
+            card["display_name"] = Value::String(row.global_model_name.clone());
+        }
+        body_size += card.to_string().len() + usize::from(!cards.is_empty());
+        if body_size > CODEX_MODELS_MAX_RESPONSE_JSON_BYTES {
+            break;
+        }
+        last_model = Some(row.global_model_name);
+        cards.push(card);
+        if cards.len() == CODEX_MODELS_MAX_RESPONSE_MODELS {
+            break;
+        }
+    }
+    cards
 }
 
 async fn load_codex_model_cards(
@@ -366,7 +417,17 @@ pub(super) async fn maybe_build_local_models_route_response(
     let auth_snapshot = Some(auth_snapshot);
 
     match decision.route_kind.as_deref() {
-        Some("codex_catalog") => Some(build_static_codex_models_list_response()),
+        Some("codex_catalog") => {
+            let rows = await_models_route_read(
+                "candidate_selection_by_api_format",
+                state.list_minimal_candidate_selection_rows_for_api_format(api_format),
+            )
+            .await
+            .unwrap_or_default();
+            let eligible = filter_eligible_model_rows(rows, auth_snapshot, api_format);
+            let cards = local_codex_model_cards(eligible);
+            Some(build_codex_models_list_response(cards, None))
+        }
         Some("list") => {
             let listed =
                 match list_model_rows_for_client_format(state, api_format, auth_snapshot).await {
