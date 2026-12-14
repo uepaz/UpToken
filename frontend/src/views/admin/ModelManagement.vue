@@ -99,6 +99,9 @@
               <TableHead class="w-[160px] text-center">
                 {{ t('ui.priceM') }}
               </TableHead>
+              <TableHead class="w-[108px] text-center">
+                {{ t('models.multiplier.columnTitle') }}
+              </TableHead>
               <TableHead class="w-[80px] text-center">
                 {{ t('nav.providers') }}
               </TableHead>
@@ -116,7 +119,7 @@
           <TableBody>
             <TableRow v-if="loading">
               <TableCell
-                colspan="7"
+                colspan="8"
                 class="text-center py-8"
               >
                 <Loader2 class="w-6 h-6 animate-spin mx-auto" />
@@ -124,7 +127,7 @@
             </TableRow>
             <TableRow v-else-if="filteredGlobalModels.length === 0">
               <TableCell
-                colspan="7"
+                colspan="8"
                 class="text-center py-8 text-muted-foreground"
               >
                 {{ t('ui.noMatchingModelsFound') }}
@@ -232,6 +235,19 @@
                       -
                     </div>
                   </div>
+                </TableCell>
+                <TableCell class="text-center">
+                  <ModelPriceMultiplierCell
+                    :model="model"
+                    :online-models="onlineModels"
+                    :online-models-loading="onlineModelsLoading"
+                    :saving="updatingMultiplierModelIds.has(model.id)"
+                    :stored-source="getModelsDevPricingSource(model.id, model.config)"
+                    variant="desktop"
+                    @apply-multiplier="handleApplyModelMultiplier"
+                    @bind-official="handleBindOfficialModel"
+                    @request-online-models="loadOnlineModelsCatalog"
+                  />
                 </TableCell>
                 <TableCell class="text-center">
                   <Badge variant="secondary">
@@ -384,23 +400,45 @@
               <span>{{ t('ui.calls') }} {{ formatUsageCount(model.usage_count || 0) }}</span>
             </div>
             <div
-              v-if="hasTokenPricing(model)"
-              class="text-xs space-y-0.5 pt-0.5"
+              v-if="hasTokenPricing(model) || (!hasVideoPricing(model) && !model.default_price_per_request)"
+              class="flex items-center justify-between gap-3 pt-0.5"
             >
-              <div class="whitespace-nowrap">
-                <span class="text-muted-foreground">{{ t('models.pricing.inputShort') }}</span>
-                <span class="font-mono ml-1">{{ formatModelPrice(getFirstTierPrice(model, 'input')) }}</span>
-                <span class="text-muted-foreground mx-1">/</span>
-                <span class="text-muted-foreground">{{ t('models.pricing.outputShort') }}</span>
-                <span class="font-mono ml-1">{{ formatModelPrice(getFirstTierPrice(model, 'output')) }}</span>
+              <div
+                v-if="hasTokenPricing(model)"
+                class="text-xs space-y-0.5 min-w-0"
+              >
+                <div class="whitespace-nowrap">
+                  <span class="text-muted-foreground">{{ t('models.pricing.inputShort') }}</span>
+                  <span class="font-mono ml-1">{{ formatModelPrice(getFirstTierPrice(model, 'input')) }}</span>
+                  <span class="text-muted-foreground mx-1">/</span>
+                  <span class="text-muted-foreground">{{ t('models.pricing.outputShort') }}</span>
+                  <span class="font-mono ml-1">{{ formatModelPrice(getFirstTierPrice(model, 'output')) }}</span>
+                </div>
+                <div class="whitespace-nowrap text-[11px] text-muted-foreground">
+                  <span>{{ t('models.pricing.cacheCreateShort') }}</span>
+                  <span class="font-mono ml-1">{{ formatModelPrice(getFirstTierPrice(model, 'cache_creation')) }}</span>
+                  <span class="mx-1">/</span>
+                  <span>{{ t('models.pricing.cacheReadShort') }}</span>
+                  <span class="font-mono ml-1">{{ formatModelPrice(getFirstTierPrice(model, 'cache_read')) }}</span>
+                </div>
               </div>
-              <div class="whitespace-nowrap text-[11px] text-muted-foreground">
-                <span>{{ t('models.pricing.cacheCreateShort') }}</span>
-                <span class="font-mono ml-1">{{ formatModelPrice(getFirstTierPrice(model, 'cache_creation')) }}</span>
-                <span class="mx-1">/</span>
-                <span>{{ t('models.pricing.cacheReadShort') }}</span>
-                <span class="font-mono ml-1">{{ formatModelPrice(getFirstTierPrice(model, 'cache_read')) }}</span>
+              <div
+                v-else
+                class="text-xs text-muted-foreground"
+              >
+                -
               </div>
+              <ModelPriceMultiplierCell
+                :model="model"
+                :online-models="onlineModels"
+                :online-models-loading="onlineModelsLoading"
+                :saving="updatingMultiplierModelIds.has(model.id)"
+                :stored-source="getModelsDevPricingSource(model.id, model.config)"
+                variant="mobile"
+                @apply-multiplier="handleApplyModelMultiplier"
+                @bind-official="handleBindOfficialModel"
+                @request-online-models="loadOnlineModelsCatalog"
+              />
             </div>
           </div>
         </div>
@@ -498,6 +536,21 @@ import ModelBatchProvidersDialog from '@/features/models/components/ModelBatchPr
 import ModelBatchManageDialog from '@/features/models/components/ModelBatchManageDialog.vue'
 import ModelStatusMiniBar from '@/features/models/components/ModelStatusMiniBar.vue'
 import ModelVendorFilterBar from '@/features/models/components/ModelVendorFilterBar.vue'
+import ModelPriceMultiplierCell from '@/features/models/components/ModelPriceMultiplierCell.vue'
+import { getModelsDevList, type ModelsDevModelItem } from '@/api/models-dev'
+import {
+  useModelsDevPricingSources,
+  withModelsDevPricingSource,
+  type ModelsDevPricingSource,
+} from '@/features/models/composables/useModelsDevPricingSources'
+import {
+  buildMultiplierPricingSource,
+  formatPriceMultiplier,
+  inferUniformTieredPricingMultiplier,
+  scaleTieredPricingByMultiplier,
+  withPricingMultiplierConfig,
+} from '@/features/models/utils/modelPriceMultiplier'
+import type { TieredPricingConfig } from '@/api/endpoints/types'
 import {
   ALL_MODEL_VENDOR_ID,
   buildModelVendorGroups,
@@ -595,7 +648,11 @@ const editingModel = ref<GlobalModelResponse | null>(null)
 
 // 数据
 const globalModels = ref<GlobalModelResponse[]>([])
+const onlineModels = ref<ModelsDevModelItem[]>([])
+const onlineModelsLoading = ref(false)
+const updatingMultiplierModelIds = ref<Set<string>>(new Set())
 let globalModelsRequestId = 0
+let onlineModelsRequestId = 0
 let modelSelectionRequestId = 0
 let modelProvidersRequestId = 0
 const GLOBAL_MODELS_LIST_CACHE_TTL_MS = 10 * 1000
@@ -618,6 +675,10 @@ const editingProvider = ref<ModelProviderDisplay | null>(null)
 
 // 批量管理全局模型
 const batchManageDialogOpen = ref(false)
+const {
+  getSource: getModelsDevPricingSource,
+  setSource: setModelsDevPricingSource,
+} = useModelsDevPricingSources()
 const { migrateLegacyModelsDevPricingSources } = useModelsDevPricingSourceMigration(applyGlobalModelUpdate)
 const selectedBatchManageModelIds = ref<Set<string>>(new Set())
 
@@ -1129,14 +1190,140 @@ async function handleResetModelStatus(model: GlobalModelResponse) {
   }
 }
 
+async function loadOnlineModelsCatalog() {
+  const requestId = ++onlineModelsRequestId
+  onlineModelsLoading.value = true
+  try {
+    const models = await getModelsDevList(false)
+    if (requestId !== onlineModelsRequestId) return
+    onlineModels.value = Array.isArray(models) ? models : []
+  } catch (err: unknown) {
+    if (requestId !== onlineModelsRequestId) return
+    log.warn('加载官方模型价格目录失败:', err)
+  } finally {
+    if (requestId === onlineModelsRequestId) {
+      onlineModelsLoading.value = false
+    }
+  }
+}
+
+async function handleApplyModelMultiplier(payload: {
+  model: GlobalModelResponse
+  multiplier: number
+  basePricing: TieredPricingConfig
+  source: ModelsDevPricingSource | null
+}) {
+  const { model, multiplier, basePricing, source } = payload
+  if (updatingMultiplierModelIds.value.has(model.id)) return
+
+  const nextPending = new Set(updatingMultiplierModelIds.value)
+  nextPending.add(model.id)
+  updatingMultiplierModelIds.value = nextPending
+
+  try {
+    const nextPricing = scaleTieredPricingByMultiplier(
+      basePricing,
+      multiplier,
+      model.default_tiered_pricing,
+    )
+    let nextConfig: Record<string, unknown> = { ...(model.config ?? {}) }
+    if (source) {
+      nextConfig = withModelsDevPricingSource(nextConfig, source)
+    }
+    nextConfig = withPricingMultiplierConfig(nextConfig, {
+      multiplier,
+      base_pricing: basePricing,
+      updated_at: new Date().toISOString(),
+    })
+
+    const updatedModel = await updateGlobalModel(model.id, {
+      default_tiered_pricing: nextPricing,
+      config: nextConfig,
+    })
+    if (source) {
+      setModelsDevPricingSource(model.id, source)
+    }
+    invalidateGlobalModelsListCache?.()
+    applyGlobalModelUpdate({
+      ...updatedModel,
+      default_tiered_pricing: nextPricing,
+      config: nextConfig,
+    })
+    success(t('models.multiplier.updated', {
+      name: model.display_name || model.name,
+      multiplier: formatPriceMultiplier(multiplier),
+    }))
+  } catch (err: unknown) {
+    showError(
+      parseApiError(err, t('models.multiplier.updateFailed')),
+      t('models.multiplier.updateFailed'),
+    )
+  } finally {
+    const cleaned = new Set(updatingMultiplierModelIds.value)
+    cleaned.delete(model.id)
+    updatingMultiplierModelIds.value = cleaned
+  }
+}
+
+async function handleBindOfficialModel(payload: {
+  model: GlobalModelResponse
+  onlineModel: ModelsDevModelItem
+}) {
+  const { model, onlineModel } = payload
+  if (updatingMultiplierModelIds.value.has(model.id) || !onlineModel.tieredPricing?.tiers?.length) return
+
+  const nextPending = new Set(updatingMultiplierModelIds.value)
+  nextPending.add(model.id)
+  updatingMultiplierModelIds.value = nextPending
+
+  try {
+    const source = buildMultiplierPricingSource(onlineModel, model.name)
+    const inferredMultiplier = inferUniformTieredPricingMultiplier(
+      onlineModel.tieredPricing,
+      model.default_tiered_pricing,
+    )
+    let nextConfig = withModelsDevPricingSource(model.config, source)
+    nextConfig = withPricingMultiplierConfig(nextConfig, {
+      base_pricing: onlineModel.tieredPricing,
+      ...(inferredMultiplier !== null ? { multiplier: inferredMultiplier } : {}),
+      updated_at: new Date().toISOString(),
+    })
+
+    const updatedModel = await updateGlobalModel(model.id, {
+      config: nextConfig,
+    })
+    setModelsDevPricingSource(model.id, source)
+    invalidateGlobalModelsListCache?.()
+    applyGlobalModelUpdate({
+      ...updatedModel,
+      config: nextConfig,
+    })
+    success(t('models.multiplier.bound', {
+      name: model.display_name || model.name,
+      target: `${onlineModel.providerName} · ${onlineModel.modelId}`,
+    }))
+  } catch (err: unknown) {
+    showError(
+      parseApiError(err, t('models.multiplier.bindFailed')),
+      t('models.multiplier.bindFailed'),
+    )
+  } finally {
+    const cleaned = new Set(updatingMultiplierModelIds.value)
+    cleaned.delete(model.id)
+    updatingMultiplierModelIds.value = cleaned
+  }
+}
+
 async function refreshData() {
   await loadGlobalModels()
 }
 
 void loadGlobalModels({ cacheTtlMs: GLOBAL_MODELS_LIST_CACHE_TTL_MS })
+void loadOnlineModelsCatalog()
 
 onBeforeUnmount(() => {
   globalModelsRequestId += 1
+  onlineModelsRequestId += 1
   modelSelectionRequestId += 1
   modelProvidersRequestId += 1
 })

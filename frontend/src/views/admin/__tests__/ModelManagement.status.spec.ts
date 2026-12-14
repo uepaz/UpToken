@@ -183,13 +183,13 @@ describe('ModelManagement model status column and reset action', () => {
     await flushPromises()
 
     const headers = Array.from(container.querySelectorAll('thead th')).map(th => th.textContent?.trim())
-    expect(headers).toEqual(['模型名称', '模型状态', '价格 ($/M)', '提供商', '调用次数', '启用状态', '操作'])
+    expect(headers).toEqual(['模型名称', '模型状态', '价格 ($/M)', '倍率', '提供商', '调用次数', '启用状态', '操作'])
     expect(container.textContent).toContain('异常')
 
     const firstRow = container.querySelector('tbody tr')
     const statusCell = firstRow?.querySelectorAll('td')[1]
     const priceCell = firstRow?.querySelectorAll('td')[2]
-    const actionsCell = firstRow?.querySelectorAll('td')[6]
+    const actionsCell = firstRow?.querySelectorAll('td')[7]
     expect(priceCell?.textContent).toContain('输入')
     expect(priceCell?.textContent).toContain('2.00')
     expect(priceCell?.textContent).toContain('输出')

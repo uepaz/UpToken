@@ -3,6 +3,8 @@ import { ref } from 'vue'
 export interface ModelsDevPricingSource {
   provider_id: string
   provider_name: string
+  model_id?: string
+  model_name?: string
 }
 
 export const MODELS_DEV_PRICING_SOURCE_CONFIG_KEY = 'models_dev_pricing_source'
@@ -22,10 +24,19 @@ function normalizePricingSource(value: unknown): ModelsDevPricingSource | null {
   const providerId = typeof source.provider_id === 'string' ? source.provider_id.trim() : ''
   const providerName = typeof source.provider_name === 'string' ? source.provider_name.trim() : ''
   if (!providerId || !providerName) return null
-  return {
+  const normalized: ModelsDevPricingSource = {
     provider_id: providerId,
     provider_name: providerName,
   }
+  const modelId = typeof source.model_id === 'string' ? source.model_id.trim() : ''
+  if (modelId) {
+    normalized.model_id = modelId
+    const modelName = typeof source.model_name === 'string' ? source.model_name.trim() : ''
+    if (modelName) {
+      normalized.model_name = modelName
+    }
+  }
+  return normalized
 }
 
 /**
@@ -58,6 +69,7 @@ export function modelsDevPricingSourcesEqual(
 ): boolean {
   return left?.provider_id.trim().toLowerCase() === right?.provider_id.trim().toLowerCase()
     && left?.provider_name.trim() === right?.provider_name.trim()
+    && (left?.model_id ?? '').trim().toLowerCase() === (right?.model_id ?? '').trim().toLowerCase()
 }
 
 function parseStoredSources(key: string): Record<string, ModelsDevPricingSource> | null {

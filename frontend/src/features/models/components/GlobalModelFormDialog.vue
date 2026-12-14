@@ -619,6 +619,12 @@ import {
   useModelsDevPricingSources,
   withModelsDevPricingSource,
 } from '../composables/useModelsDevPricingSources'
+import {
+  buildMultiplierPricingSource,
+  getPricingMultiplierConfig,
+  reconcilePricingMultiplierConfig,
+  withPricingMultiplierConfig,
+} from '../utils/modelPriceMultiplier'
 
 const props = defineProps<{
   open: boolean
@@ -1094,8 +1100,8 @@ function editExistingModel(model: ModelsDevModelItem, existingModel: GlobalModel
   emit('editModel', existingModel)
 }
 
-function normalizeModelId(value: string): string {
-  return value.trim().toLowerCase()
+function normalizeModelId(value: string | null | undefined): string {
+  return (value ?? '').trim().toLowerCase()
 }
 
 function formatUnsupportedPricingFields(
@@ -1114,7 +1120,11 @@ function getOnlinePricingCandidates(
   model: GlobalModelResponse,
 ): ModelsDevModelItem[] {
   const modelId = normalizeModelId(model.name)
-  return models.filter(item => normalizeModelId(item.modelId) === modelId)
+  const storedModelId = normalizeModelId(getSource(model.id, model.config)?.model_id)
+  return models.filter(item => {
+    const candidateId = normalizeModelId(item.modelId)
+    return candidateId === modelId || (Boolean(storedModelId) && candidateId === storedModelId)
+  })
 }
 
 function resolveOnlinePricingModel(
@@ -1246,17 +1256,26 @@ async function applyOnlinePricingModel(onlineModel: ModelsDevModelItem) {
     props.model.default_tiered_pricing,
     pricing,
   )
-  const pricingSource = {
-    provider_id: onlineModel.providerId,
-    provider_name: onlineModel.providerName,
-  }
+  const pricingSource = buildMultiplierPricingSource(onlineModel, props.model.name)
   const sourceChanged = !modelsDevPricingSourcesEqual(
     getModelsDevPricingSourceFromConfig(props.model.config),
     pricingSource,
   )
-  const nextConfig = withModelsDevPricingSource(props.model.config, pricingSource)
+  const existingMultiplierConfig = getPricingMultiplierConfig(props.model.config)
+  let nextConfig = withModelsDevPricingSource(props.model.config, pricingSource)
+  if (existingMultiplierConfig) {
+    nextConfig = withPricingMultiplierConfig(nextConfig, {
+      multiplier: 1,
+      base_pricing: pricing,
+      updated_at: new Date().toISOString(),
+    })
+  }
+  const multiplierChanged = Boolean(existingMultiplierConfig) && (
+    existingMultiplierConfig?.multiplier !== 1
+    || !tieredPricingConfigsEqual(existingMultiplierConfig?.base_pricing, pricing)
+  )
   let syncedModel: GlobalModelResponse
-  if (pricingChanged || sourceChanged) {
+  if (pricingChanged || sourceChanged || multiplierChanged) {
     const updatedModel = await updateGlobalModel(props.model.id, {
       default_tiered_pricing: pricing,
       config: nextConfig,
@@ -1446,7 +1465,11 @@ async function handleSubmit() {
   submitting.value = true
   try {
     if (isEditMode.value && props.model) {
-      const updateData = buildGlobalModelUpdatePayload(form.value, finalTieredPricing)
+      const reconciledConfig = reconcilePricingMultiplierConfig(form.value.config, finalTieredPricing)
+      const updateData = buildGlobalModelUpdatePayload(
+        { ...form.value, config: reconciledConfig },
+        finalTieredPricing,
+      )
       await updateGlobalModel(props.model.id, updateData)
       success(t('ui.modelUpdated'))
     } else {
