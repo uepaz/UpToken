@@ -122,5 +122,13 @@ describe('database-backed models.dev pricing sources', () => {
       { provider_id: 'OpenAI', provider_name: 'OpenAI' },
       { provider_id: 'openai', provider_name: 'OpenAI' },
     )).toBe(true)
+    expect(modelsDevPricingSourcesEqual(
+      { provider_id: 'OpenAI', provider_name: 'Old label', model_id: 'model-a' },
+      { provider_id: 'openai', provider_name: 'New label', model_id: 'MODEL-A' },
+    )).toBe(true)
+    expect(modelsDevPricingSourcesEqual(
+      { provider_id: 'openai', provider_name: 'OpenAI', model_id: 'model-a' },
+      { provider_id: 'openai', provider_name: 'OpenAI', model_id: 'model-b' },
+    )).toBe(false)
   })
 })

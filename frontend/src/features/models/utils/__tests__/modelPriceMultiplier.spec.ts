@@ -122,6 +122,35 @@ describe('modelPriceMultiplier utilities', () => {
     expect(scaled.image_output_prices).toEqual({ '1024x1024': { high: 0.08 } })
   })
 
+  it('keeps Fast ratios relative to the new Standard prices across repeated changes', () => {
+    const current = scaleTieredPricingByMultiplier(officialOpusPricing, 0.72)
+    current.processing_tiers!.fast = { price_multiplier: 5 }
+    current.processing_tiers!.priority = { price_multiplier: 2.5 }
+    const half = scaleTieredPricingByMultiplier(officialOpusPricing, 0.5, current)
+    expect(half.tiers[0].input_price_per_1m).toBe(5)
+    expect(half.processing_tiers?.fast).toEqual({ price_multiplier: 5 })
+    expect(half.processing_tiers?.priority).toEqual({ price_multiplier: 2.5 })
+    expect(inferUniformTieredPricingMultiplier(officialOpusPricing, half)).toBe(0.5)
+    const next = scaleTieredPricingByMultiplier(officialOpusPricing, 0.8, half)
+    expect(next.tiers[0].input_price_per_1m).toBe(8)
+    expect(next.processing_tiers?.fast).toEqual({ price_multiplier: 5 })
+    expect(officialOpusPricing.processing_tiers?.fast).toEqual({ price_multiplier: 2 })
+  })
+
+  it('uses a configured Fast multiplier even if the catalog has explicit Fast prices', () => {
+    const base = {
+      tiers: officialOpusPricing.tiers,
+      processing_tiers: { priority: { tiers: officialOpusPricing.tiers } },
+    }
+    const current = {
+      tiers: officialOpusPricing.tiers,
+      processing_tiers: { priority: { price_multiplier: 0 } },
+    }
+    const scaled = scaleTieredPricingByMultiplier(base, 0.5, current)
+    expect(scaled.processing_tiers?.priority).toEqual({ price_multiplier: 0 })
+    expect(inferUniformTieredPricingMultiplier(base, scaled)).toBe(0.5)
+  })
+
   it('infers a uniform multiplier and rejects non-uniform custom pricing', () => {
     const uniform = scaleTieredPricingByMultiplier(officialOpusPricing, 0.72)
     expect(inferUniformTieredPricingMultiplier(officialOpusPricing, uniform)).toBe(0.72)
@@ -138,6 +167,7 @@ describe('modelPriceMultiplier utilities', () => {
     expect(autoMatched.source).toEqual({
       provider_id: 'anthropic',
       provider_name: 'Anthropic',
+      model_id: 'claude-opus-5-5',
     })
 
     const aliasUnbound = resolveOfficialPricingContext(
@@ -168,6 +198,24 @@ describe('modelPriceMultiplier utilities', () => {
     expect(aliasBound.status).toBe('matched')
     expect(aliasBound.multiplier).toBe(0.28)
     expect(aliasBound.matchedOnlineModel?.modelId).toBe('claude-opus-5-5')
+  })
+
+  it('retains the last bound price when only a different same-name model is available', () => {
+    const source = buildMultiplierPricingSource(onlineCatalog[0], 'gpt-6-luna')
+    const model = makeModel({
+      name: 'gpt-6-luna',
+      config: {
+        models_dev_pricing_source: source,
+        pricing_multiplier: { multiplier: 0.72, base_pricing: officialOpusPricing },
+      },
+    })
+    const result = resolveOfficialPricingContext(model, onlineCatalog.slice(1))
+    expect(result.matchedOnlineModel).toBeNull()
+    expect(result.source).toEqual(source)
+    expect(result.basePricing).toEqual(officialOpusPricing)
+    expect(result.multiplier).toBe(0.72)
+    model.config = { models_dev_pricing_source: source }
+    expect(resolveOfficialPricingContext(model, onlineCatalog.slice(1)).basePricing).toBeNull()
   })
 
   it('ranks closest official models at the top and excludes non-official resellers', () => {

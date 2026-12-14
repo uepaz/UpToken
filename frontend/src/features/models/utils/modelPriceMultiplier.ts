@@ -6,9 +6,11 @@ import type {
   TieredPricingConfig,
 } from '@/api/endpoints/types'
 import type { ModelsDevModelItem } from '@/api/models-dev'
-import { cloneTieredPricingConfig } from '../components/global-model-form-helpers'
+import { cloneTieredPricingConfig, withCurrentFastMultipliers } from '../components/global-model-form-helpers'
 import {
   getModelsDevPricingSourceFromConfig,
+  matchesPricingSource,
+  withModelsDevPricingSource,
   type ModelsDevPricingSource,
 } from '../composables/useModelsDevPricingSources'
 import { roundTierPrice } from './tiered-pricing-multipliers'
@@ -75,7 +77,7 @@ function hasUsableTiers(pricing: unknown): pricing is TieredPricingConfig {
 }
 
 export function isEligibleOfficialPricingModel(item: ModelsDevModelItem): boolean {
-  return !item.pricingUnsupportedFields?.length && hasUsableTiers(item.tieredPricing)
+  return !item.deprecated && !item.pricingUnsupportedFields?.length && hasUsableTiers(item.tieredPricing)
 }
 
 export function getPricingMultiplierConfig(
@@ -227,7 +229,7 @@ export function scaleTieredPricingByMultiplier(
     }
   }
 
-  return scaled
+  return withCurrentFastMultipliers(scaled, currentPricing)
 }
 
 function priceMatchesWithinTolerance(expected: number, actual: number): boolean {
@@ -286,7 +288,7 @@ function collectAllPricePairs(
   const pairs = collectTierPricePairs(basePricing.tiers, currentPricing.tiers)
   if (!pairs) return null
 
-  const baseProc = basePricing.processing_tiers ?? {}
+  const baseProc = withCurrentFastMultipliers(basePricing, currentPricing).processing_tiers ?? {}
   const currentProc = currentPricing.processing_tiers ?? {}
   for (const [key, baseConfig] of Object.entries(baseProc)) {
     const currentConfig = currentProc[key]
@@ -357,13 +359,8 @@ export function findMatchingOfficialOnlineModel(
 
   const effectiveSource = storedSource ?? getModelsDevPricingSourceFromConfig(model.config)
   if (effectiveSource?.provider_id) {
-    const targetProviderId = normalizeId(effectiveSource.provider_id)
-    const targetModelId = normalizeId(effectiveSource.model_id || model.name)
-    const boundMatch = eligible.find(item => (
-      normalizeId(item.providerId) === targetProviderId
-      && normalizeId(item.modelId) === targetModelId
-    ))
-    if (boundMatch) return boundMatch
+    // A missing binding must fall back to its saved base, even if the local name matches another model.
+    return eligible.find(item => matchesPricingSource(item, effectiveSource, model.name)) ?? null
   }
 
   const normalizedModelName = normalizeId(model.name)
@@ -384,12 +381,24 @@ export function buildMultiplierPricingSource(
   const source: ModelsDevPricingSource = {
     provider_id: onlineModel.providerId,
     provider_name: onlineModel.providerName,
+    model_id: onlineModel.modelId,
   }
   if (normalizeId(onlineModel.modelId) !== normalizeId(localModelName)) {
-    source.model_id = onlineModel.modelId
     source.model_name = onlineModel.modelName
   }
   return source
+}
+
+export function withSyncedPricingSource(
+  config: Record<string, unknown> | null | undefined,
+  source: ModelsDevPricingSource,
+  pricing: TieredPricingConfig,
+): Record<string, unknown> {
+  return withPricingMultiplierConfig(withModelsDevPricingSource(config, source), {
+    multiplier: 1,
+    base_pricing: pricing,
+    updated_at: new Date().toISOString(),
+  })
 }
 
 export function resolveOfficialPricingContext(
@@ -528,7 +537,6 @@ export function rankOfficialModelsForBinding(
   let candidates = onlineModels.filter(item => (
     isEligibleOfficialPricingModel(item)
     && item.official !== false
-    && !item.deprecated
   ))
 
   if (keywords.length > 0) {

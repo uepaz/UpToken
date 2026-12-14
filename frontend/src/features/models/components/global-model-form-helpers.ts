@@ -1,6 +1,42 @@
 import type { GlobalModelCreate, GlobalModelResponse, GlobalModelUpdate } from '@/api/global-models'
 import type { TieredPricingConfig } from '@/api/endpoints/types'
 import type { ModelsDevModelItem } from '@/api/models-dev'
+import { onlinePricingKey, pricingSourceKey, type ModelsDevPricingSource } from '../composables/useModelsDevPricingSources'
+import { processingTierHasExplicitPricingData } from '../utils/tiered-pricing-editor'
+
+export const FAST_PRICING_KEYS = ['fast', 'priority'] as const
+
+export function fastPriceMultiplier(
+  pricing: TieredPricingConfig | null | undefined,
+  key: typeof FAST_PRICING_KEYS[number],
+): number | undefined {
+  const tier = pricing?.processing_tiers?.[key]
+  const multiplier = tier?.price_multiplier
+  if (!tier || processingTierHasExplicitPricingData(tier)) return undefined
+  return typeof multiplier === 'number' && Number.isFinite(multiplier) && multiplier >= 0
+    ? multiplier
+    : undefined
+}
+
+// Settlement applies these ratios to the effective Standard first band. Keep the
+// saved overlay separate from the official snapshot, including a deliberate 0x.
+export function withCurrentFastMultipliers(
+  pricing: TieredPricingConfig,
+  current: TieredPricingConfig | null | undefined,
+): TieredPricingConfig {
+  let result = pricing
+  for (const key of FAST_PRICING_KEYS) {
+    if (fastPriceMultiplier(current, key) === undefined) continue
+    result = {
+      ...result,
+      processing_tiers: {
+        ...result.processing_tiers,
+        [key]: { ...current?.processing_tiers?.[key] },
+      },
+    }
+  }
+  return result
+}
 
 export const EMBEDDING_API_FORMATS = [
   'openai:embedding',
@@ -78,7 +114,7 @@ export interface GlobalModelPriceSyncPlan {
 export function buildGlobalModelPriceSyncPlan(
   models: GlobalModelResponse[],
   onlineModels: ModelsDevModelItem[],
-  pricingProviderIds?: ReadonlyMap<string, string>,
+  pricingSources?: ReadonlyMap<string, ModelsDevPricingSource>,
 ): GlobalModelPriceSyncPlan {
   const onlineModelsByName = new Map<string, ModelsDevModelItem>()
   const onlineModelsBySource = new Map<string, ModelsDevModelItem>()
@@ -87,10 +123,7 @@ export function buildGlobalModelPriceSyncPlan(
     if (!onlineModelsByName.has(normalizedName)) {
       onlineModelsByName.set(normalizedName, onlineModel)
     }
-    onlineModelsBySource.set(
-      `${onlineModel.providerId.trim().toLowerCase()}\u0000${normalizedName}`,
-      onlineModel,
-    )
+    onlineModelsBySource.set(onlinePricingKey(onlineModel), onlineModel)
   }
 
   const plan: GlobalModelPriceSyncPlan = {
@@ -100,18 +133,20 @@ export function buildGlobalModelPriceSyncPlan(
     unavailable: [],
   }
   for (const model of models) {
-    const normalizedName = model.name.trim().toLowerCase()
-    const sourceProviderId = pricingProviderIds?.get(model.id)?.trim().toLowerCase()
-    const onlineModel = pricingProviderIds
-      ? sourceProviderId
-        ? onlineModelsBySource.get(`${sourceProviderId}\u0000${normalizedName}`)
+    const source = pricingSources?.get(model.id)
+    const onlineModel = pricingSources
+      ? source
+        ? onlineModelsBySource.get(pricingSourceKey(source.provider_id, source.model_id || model.name))
         : undefined
-      : onlineModelsByName.get(normalizedName)
+      : onlineModelsByName.get(model.name.trim().toLowerCase())
     if (onlineModel?.pricingUnsupportedFields?.length) {
       plan.unsupported.push({ model, onlineModel })
-    } else if (!onlineModel?.tieredPricing) {
+    } else if (!onlineModel?.tieredPricing?.tiers.length || onlineModel.deprecated) {
       plan.unavailable.push(model)
-    } else if (tieredPricingConfigsEqual(model.default_tiered_pricing, onlineModel.tieredPricing)) {
+    } else if (tieredPricingConfigsEqual(
+      model.default_tiered_pricing,
+      withCurrentFastMultipliers(onlineModel.tieredPricing, model.default_tiered_pricing),
+    )) {
       plan.unchanged.push({ model, onlineModel })
     } else {
       plan.syncable.push({ model, onlineModel })

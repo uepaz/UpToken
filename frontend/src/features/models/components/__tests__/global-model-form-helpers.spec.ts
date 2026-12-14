@@ -203,8 +203,8 @@ describe('global model form pricing presets', () => {
         makeOnlineModel('openai', 'other-model', 5),
       ],
       new Map([
-        [openAiModel.id, 'openai'],
-        [anthropicModel.id, 'anthropic'],
+        [openAiModel.id, { provider_id: 'openai', provider_name: 'OpenAI', model_id: 'other-model' }],
+        [anthropicModel.id, { provider_id: 'anthropic', provider_name: 'Anthropic' }],
       ]),
     )
 
@@ -213,7 +213,7 @@ describe('global model form pricing presets', () => {
       entry.onlineModel.providerId,
       entry.onlineModel.tieredPricing?.tiers[0].input_price_per_1m,
     ])).toEqual([
-      ['openai-model', 'openai', 3],
+      ['openai-model', 'openai', 5],
       ['anthropic-model', 'anthropic', 4],
     ])
     expect(plan.unavailable.map(model => model.id)).toEqual(['missing-source'])

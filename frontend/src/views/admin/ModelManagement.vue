@@ -537,7 +537,8 @@ import ModelBatchManageDialog from '@/features/models/components/ModelBatchManag
 import ModelStatusMiniBar from '@/features/models/components/ModelStatusMiniBar.vue'
 import ModelVendorFilterBar from '@/features/models/components/ModelVendorFilterBar.vue'
 import ModelPriceMultiplierCell from '@/features/models/components/ModelPriceMultiplierCell.vue'
-import { getModelsDevList, type ModelsDevModelItem } from '@/api/models-dev'
+import type { ModelsDevModelItem } from '@/api/models-dev'
+import { provideModelsDevPricingCatalog } from '@/features/models/composables/useModelsDevPricingCatalog'
 import {
   useModelsDevPricingSources,
   withModelsDevPricingSource,
@@ -648,11 +649,9 @@ const editingModel = ref<GlobalModelResponse | null>(null)
 
 // 数据
 const globalModels = ref<GlobalModelResponse[]>([])
-const onlineModels = ref<ModelsDevModelItem[]>([])
-const onlineModelsLoading = ref(false)
+const { models: onlineModels, loading: onlineModelsLoading, load: loadCatalog } = provideModelsDevPricingCatalog()
 const updatingMultiplierModelIds = ref<Set<string>>(new Set())
 let globalModelsRequestId = 0
-let onlineModelsRequestId = 0
 let modelSelectionRequestId = 0
 let modelProvidersRequestId = 0
 const GLOBAL_MODELS_LIST_CACHE_TTL_MS = 10 * 1000
@@ -1191,19 +1190,10 @@ async function handleResetModelStatus(model: GlobalModelResponse) {
 }
 
 async function loadOnlineModelsCatalog() {
-  const requestId = ++onlineModelsRequestId
-  onlineModelsLoading.value = true
   try {
-    const models = await getModelsDevList(false)
-    if (requestId !== onlineModelsRequestId) return
-    onlineModels.value = Array.isArray(models) ? models : []
+    await loadCatalog()
   } catch (err: unknown) {
-    if (requestId !== onlineModelsRequestId) return
     log.warn('加载官方模型价格目录失败:', err)
-  } finally {
-    if (requestId === onlineModelsRequestId) {
-      onlineModelsLoading.value = false
-    }
   }
 }
 
@@ -1323,7 +1313,6 @@ void loadOnlineModelsCatalog()
 
 onBeforeUnmount(() => {
   globalModelsRequestId += 1
-  onlineModelsRequestId += 1
   modelSelectionRequestId += 1
   modelProvidersRequestId += 1
 })

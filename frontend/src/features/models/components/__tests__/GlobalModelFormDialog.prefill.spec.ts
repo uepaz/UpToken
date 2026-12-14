@@ -11,6 +11,7 @@ import {
 import type { ModelsDevModelItem } from '@/api/models-dev'
 import type { GlobalModelResponse } from '@/api/global-models'
 import GlobalModelFormDialog from '../GlobalModelFormDialog.vue'
+import { provideModelsDevPricingCatalog } from '../../composables/useModelsDevPricingCatalog'
 
 const modelsDevMocks = vi.hoisted(() => ({
   getModelsDevList: vi.fn(),
@@ -153,8 +154,10 @@ function mountDialog() {
     editingModel.value = model
   })
   const pricingSynced = vi.fn()
+  let catalog!: ReturnType<typeof provideModelsDevPricingCatalog>
   const app = createApp(defineComponent({
     setup() {
+      catalog = provideModelsDevPricingCatalog()
       return () => h(GlobalModelFormDialog, {
         open: open.value,
         model: editingModel.value,
@@ -167,7 +170,7 @@ function mountDialog() {
   app.mount(root)
   mountedApps.push({ app, root })
   open.value = true
-  return { root, open, editingModel, editModel, pricingSynced }
+  return { root, open, editingModel, editModel, pricingSynced, catalog }
 }
 
 async function settle() {
@@ -247,6 +250,25 @@ afterEach(() => {
 })
 
 describe('GlobalModelFormDialog preset replacement', () => {
+  it('shares in-flight requests and keeps the refreshed catalog after the initial load finishes', async () => {
+    let finishInitial!: (items: ModelsDevModelItem[]) => void
+    modelsDevMocks.getModelsDevList.mockReturnValueOnce(new Promise<ModelsDevModelItem[]>(resolve => {
+      finishInitial = resolve
+    }))
+    modelsDevMocks.refreshModelsDevList.mockResolvedValue([freshPreset])
+    const { catalog } = mountDialog()
+    await nextTick()
+    const refresh = catalog.load(true)
+    expect(catalog.load()).toBe(refresh)
+    expect(catalog.load(true)).toBe(refresh)
+    finishInitial([stalePreset])
+    await refresh
+    expect(modelsDevMocks.getModelsDevList).toHaveBeenCalledOnce()
+    expect(modelsDevMocks.refreshModelsDevList).toHaveBeenCalledOnce()
+    expect(catalog.models.value).toEqual([freshPreset])
+    expect(catalog.loading.value).toBe(false)
+  })
+
   it('shows a catalog error and retries instead of presenting a failed load as an empty catalog', async () => {
     modelsDevMocks.getModelsDevList
       .mockRejectedValueOnce({
@@ -553,6 +575,70 @@ describe('GlobalModelFormDialog preset replacement', () => {
       .toBe('0.25')
   })
 
+  it('shares refreshed prices and prefers the bound model even when the provider also lists the local name', async () => {
+    const model = buildExistingStaleModel()
+    model.config = {
+      models_dev_pricing_source: {
+        provider_id: 'openai', provider_name: 'OpenAI', model_id: freshPreset.modelId,
+      },
+    }
+    modelsDevMocks.getModelsDevList.mockResolvedValue([stalePreset])
+    globalModelMocks.listGlobalModels.mockResolvedValue({ models: [model], total: 1 })
+    const { catalog } = mountDialog()
+    await settle()
+    expect(catalog.models.value).toEqual([stalePreset])
+    findExistingEditButton(stalePreset.modelId).click()
+    await settle()
+    document.querySelector<HTMLButtonElement>('[data-testid="sync-online-pricing"]')!.click()
+    await settle()
+    expect(catalog.models.value).toContainEqual(freshPreset)
+    expect(globalModelMocks.updateGlobalModel.mock.calls[0][1]).toMatchObject({
+      default_tiered_pricing: freshPreset.tieredPricing,
+      config: {
+        models_dev_pricing_source: { provider_id: 'openai', model_id: freshPreset.modelId },
+        pricing_multiplier: { base_pricing: freshPreset.tieredPricing, multiplier: 1 },
+      },
+    })
+  })
+
+  it('requires an explicit choice when a delisted binding leaves only one alternative', async () => {
+    const model = buildExistingStaleModel()
+    model.config = {
+      models_dev_pricing_source: { provider_id: 'openai', provider_name: 'OpenAI', model_id: 'removed' },
+      pricing_multiplier: { base_pricing: freshPreset.tieredPricing, multiplier: 1 },
+    }
+    const { editingModel } = mountDialog()
+    await settle()
+    editingModel.value = model
+    await settle()
+    document.querySelector<HTMLButtonElement>('[data-testid="sync-online-pricing"]')!.click()
+    await settle()
+    expect(globalModelMocks.updateGlobalModel).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="online-pricing-source-openai"]')).not.toBeNull()
+  })
+
+  it('retains the local Fast ratio through sync, save and reopening the editor', async () => {
+    const model = buildExistingStaleModel()
+    model.default_tiered_pricing!.processing_tiers = { priority: { price_multiplier: 5 } }
+    const { editingModel, open } = mountDialog()
+    await settle()
+    editingModel.value = model
+    await settle()
+    document.querySelector<HTMLButtonElement>('[data-testid="sync-online-pricing"]')!.click()
+    await settle()
+    const synced = globalModelMocks.updateGlobalModel.mock.calls[0][1]
+    expect(synced.default_tiered_pricing.processing_tiers.priority).toEqual({ price_multiplier: 5 })
+    expect(synced.config.pricing_multiplier.base_pricing).toEqual(stalePreset.tieredPricing)
+    findExactButton('保存').click()
+    await settle()
+    const saved = globalModelMocks.updateGlobalModel.mock.calls[1][1]
+    expect(saved.default_tiered_pricing.processing_tiers.priority).toEqual({ price_multiplier: 5 })
+    editingModel.value = { ...model, ...saved }
+    open.value = true
+    await settle()
+    expect(document.querySelector<HTMLInputElement>('[data-testid="processing-tier-multiplier-priority"]')?.value).toBe('5')
+  })
+
   it('refreshes and applies the latest online price from the edit dialog', async () => {
     const existingStaleModel = buildExistingStaleModel()
     const nextConfig = {
@@ -560,7 +646,9 @@ describe('GlobalModelFormDialog preset replacement', () => {
       models_dev_pricing_source: {
         provider_id: stalePreset.providerId,
         provider_name: stalePreset.providerName,
+        model_id: stalePreset.modelId,
       },
+      pricing_multiplier: expect.objectContaining({ base_pricing: stalePreset.tieredPricing, multiplier: 1 }),
     }
     const syncedModel = {
       ...existingStaleModel,
@@ -623,7 +711,9 @@ describe('GlobalModelFormDialog preset replacement', () => {
       models_dev_pricing_source: {
         provider_id: stalePreset.providerId,
         provider_name: stalePreset.providerName,
+        model_id: stalePreset.modelId,
       },
+      pricing_multiplier: expect.objectContaining({ base_pricing: stalePreset.tieredPricing, multiplier: 1 }),
     }
     const syncedModel = { ...existingModel, config: nextConfig }
     globalModelMocks.updateGlobalModel.mockResolvedValue(syncedModel)
@@ -663,7 +753,9 @@ describe('GlobalModelFormDialog preset replacement', () => {
       models_dev_pricing_source: {
         provider_id: alternateStalePreset.providerId,
         provider_name: alternateStalePreset.providerName,
+        model_id: alternateStalePreset.modelId,
       },
+      pricing_multiplier: expect.objectContaining({ base_pricing: alternateStalePreset.tieredPricing, multiplier: 1 }),
     }
     const syncedModel = {
       ...existingStaleModel,

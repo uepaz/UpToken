@@ -268,25 +268,24 @@
                     >
                       <button
                         v-for="candidate in onlinePricingCandidates"
-                        :key="candidate.providerId"
+                        :key="onlinePricingKey(candidate)"
                         type="button"
                         role="radio"
                         class="flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-55"
-                        :class="selectedOnlinePricingProviderId === candidate.providerId
+                        :class="selectedOnlinePricingCandidate === candidate
                           ? 'border-primary bg-primary/5 ring-1 ring-primary'
                           : 'border-border/70 hover:border-primary/35 hover:bg-muted/40'"
-                        :aria-checked="selectedOnlinePricingProviderId === candidate.providerId"
+                        :aria-checked="selectedOnlinePricingCandidate === candidate"
                         :disabled="syncingOnlinePricing || !isOnlinePricingCandidateSyncable(candidate)"
-                        :tabindex="selectedOnlinePricingProviderId === candidate.providerId
-                          || (!selectedOnlinePricingProviderId
-                            && firstSyncableOnlinePricingProviderId === candidate.providerId)
+                        :tabindex="selectedOnlinePricingCandidate === candidate
+                          || (!selectedOnlinePricingCandidate && firstSyncableOnlinePricingCandidate === candidate)
                           ? 0
                           : -1"
                         data-online-pricing-source-control
                         data-online-pricing-source-option
-                        :data-provider-id="candidate.providerId"
+                        :data-source-key="onlinePricingKey(candidate)"
                         :data-testid="`online-pricing-source-${candidate.providerId}`"
-                        @click="selectedOnlinePricingProviderId = candidate.providerId"
+                        @click="selectedOnlinePricingKey = onlinePricingKey(candidate)"
                       >
                         <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded border bg-background">
                           <img
@@ -298,7 +297,7 @@
                         </span>
                         <span class="min-w-0 flex-1">
                           <span class="block truncate text-xs font-medium">{{ candidate.providerName }}</span>
-                          <span class="block truncate font-mono text-[9px] text-muted-foreground">{{ candidate.providerId }}</span>
+                          <span class="block truncate font-mono text-[9px] text-muted-foreground">{{ candidate.providerId }} · {{ candidate.modelId }}</span>
                           <span
                             v-if="getOnlinePricingCandidateUnavailableReason(candidate)"
                             class="block truncate text-[10px] text-rose-600 dark:text-rose-400"
@@ -313,12 +312,12 @@
                         </span>
                         <span
                           class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border"
-                          :class="selectedOnlinePricingProviderId === candidate.providerId
+                          :class="selectedOnlinePricingCandidate === candidate
                             ? 'border-primary bg-primary text-primary-foreground'
                             : 'border-border'"
                         >
                           <Check
-                            v-if="selectedOnlinePricingProviderId === candidate.providerId"
+                            v-if="selectedOnlinePricingCandidate === candidate"
                             class="h-2.5 w-2.5"
                           />
                         </span>
@@ -592,9 +591,7 @@ import TieredPricingEditor from './TieredPricingEditor.vue'
 import ModelCatalogPresetPanel from './ModelCatalogPresetPanel.vue'
 import { formatModelPrice, hideBrokenImage } from '../utils/modelsDevCatalog'
 import {
-  getModelsDevList,
   getProviderLogoUrl,
-  refreshModelsDevList,
   type ModelsDevModelItem,
 } from '@/api/models-dev'
 import {
@@ -611,11 +608,14 @@ import {
   cloneTieredPricingConfig,
   findGlobalModelByName,
   tieredPricingConfigsEqual,
+  withCurrentFastMultipliers,
 } from './global-model-form-helpers'
 import { tieredPricingHasImageOutputPricing } from '../utils/tiered-pricing'
+import { useModelsDevPricingCatalog } from '../composables/useModelsDevPricingCatalog'
 import {
-  getModelsDevPricingSourceFromConfig,
-  modelsDevPricingSourcesEqual,
+  matchesPricingSource,
+  onlinePricingKey,
+  pricingSourceNeedsUpdate,
   useModelsDevPricingSources,
   withModelsDevPricingSource,
 } from '../composables/useModelsDevPricingSources'
@@ -624,6 +624,7 @@ import {
   getPricingMultiplierConfig,
   reconcilePricingMultiplierConfig,
   withPricingMultiplierConfig,
+  withSyncedPricingSource,
 } from '../utils/modelPriceMultiplier'
 
 const props = defineProps<{
@@ -653,7 +654,7 @@ const loading = ref(false)
 const catalogLoadError = ref<string | null>(null)
 const searchQuery = ref('')
 const expandedProvider = ref<string | null>(null)
-const allModelsCache = ref<ModelsDevModelItem[]>([]) // 全部模型（缓存）
+const { models: allModelsCache, load: loadCatalog } = useModelsDevPricingCatalog()
 const existingModelsCache = ref<GlobalModelResponse[]>([])
 const selectedModel = ref<ModelsDevModelItem | null>(null)
 const presetPanelCollapsed = ref(false)
@@ -665,18 +666,18 @@ const editingOnlinePricingSource = ref<{
 } | null>(null)
 const onlinePricingSourcePopoverOpen = ref(false)
 const onlinePricingCandidates = ref<ModelsDevModelItem[]>([])
-const selectedOnlinePricingProviderId = ref('')
+const selectedOnlinePricingKey = ref('')
 
 const selectedOnlinePricingCandidate = computed(() => (
   onlinePricingCandidates.value.find(candidate => (
-    candidate.providerId === selectedOnlinePricingProviderId.value
+    onlinePricingKey(candidate) === selectedOnlinePricingKey.value
   )) ?? null
 ))
 const currentOnlinePricingSource = computed(() => (
   props.model ? getSource(props.model.id, props.model.config) : null
 ))
-const firstSyncableOnlinePricingProviderId = computed(() => (
-  onlinePricingCandidates.value.find(isOnlinePricingCandidateSyncable)?.providerId ?? ''
+const firstSyncableOnlinePricingCandidate = computed(() => (
+  onlinePricingCandidates.value.find(isOnlinePricingCandidateSyncable)
 ))
 
 watch([onlinePricingSourcePopoverOpen, syncingOnlinePricing], ([open, syncing]) => {
@@ -989,9 +990,8 @@ async function loadExistingModels() {
 async function loadModelsCatalog() {
   catalogLoadError.value = null
   try {
-    allModelsCache.value = await getModelsDevList(false)
+    await loadCatalog()
   } catch (err: unknown) {
-    allModelsCache.value = []
     catalogLoadError.value = parseApiError(err, t('ui.theExternalModelCatalogIsTemporarilyUnavailable'))
     log.error('Failed to load online models:', err)
   }
@@ -1122,6 +1122,7 @@ function getOnlinePricingCandidates(
   const modelId = normalizeModelId(model.name)
   const storedModelId = normalizeModelId(getSource(model.id, model.config)?.model_id)
   return models.filter(item => {
+    if (item.deprecated) return false
     const candidateId = normalizeModelId(item.modelId)
     return candidateId === modelId || (Boolean(storedModelId) && candidateId === storedModelId)
   })
@@ -1131,24 +1132,15 @@ function resolveOnlinePricingModel(
   candidates: ModelsDevModelItem[],
   model: GlobalModelResponse,
 ): ModelsDevModelItem | null {
-  const modelId = normalizeModelId(model.name)
-  const transientSource = editingOnlinePricingSource.value
-  const storedSource = getSource(model.id, model.config)
-  const preferredProviderId = transientSource?.model_id && normalizeModelId(transientSource.model_id) === modelId
-    ? transientSource.provider_id
-    : storedSource?.provider_id
-
-  if (preferredProviderId) {
-    const preferred = candidates.find(item => (
-      item.providerId.trim().toLowerCase() === preferredProviderId.trim().toLowerCase()
-    ))
-    if (preferred && isOnlinePricingCandidateSyncable(preferred)) return preferred
-  }
-  if (candidates.length === 1) return candidates[0]
   if (candidates.length === 0) {
     throw new Error(t('ui.noOnlinePricingFoundForThisModelOnModelsDev'))
   }
-  return null
+  const source = getSource(model.id, model.config) ?? editingOnlinePricingSource.value
+  if (!source) return candidates.length === 1 ? candidates[0] : null
+
+  const preferred = candidates.find(item => matchesPricingSource(item, source, model.name))
+  // Changing a missing or unsupported binding requires an explicit choice, even for one alternative.
+  return preferred && isOnlinePricingCandidateSyncable(preferred) ? preferred : null
 }
 
 function isOnlinePricingCandidateSyncable(model: ModelsDevModelItem): boolean {
@@ -1166,7 +1158,7 @@ function getOnlinePricingCandidateUnavailableReason(model: ModelsDevModelItem): 
 function resetOnlinePricingSourceSelection() {
   onlinePricingSourcePopoverOpen.value = false
   onlinePricingCandidates.value = []
-  selectedOnlinePricingProviderId.value = ''
+  selectedOnlinePricingKey.value = ''
 }
 
 function getOnlinePricingSourceControls(): HTMLElement[] {
@@ -1217,9 +1209,9 @@ function handleOnlinePricingSourcePopoverKeydown(event: KeyboardEvent) {
         ? (currentIndex + 1) % options.length
         : (currentIndex - 1 + options.length) % options.length
   const nextOption = options[nextIndex]
-  const providerId = nextOption?.dataset.providerId
-  if (!nextOption || !providerId) return
-  selectedOnlinePricingProviderId.value = providerId
+  const sourceKey = nextOption?.dataset.sourceKey
+  if (!nextOption || !sourceKey) return
+  selectedOnlinePricingKey.value = sourceKey
   nextTick(() => nextOption.focus())
 }
 
@@ -1251,31 +1243,20 @@ async function applyOnlinePricingModel(onlineModel: ModelsDevModelItem) {
     throw new Error(t('ui.theOnlineCatalogDoesNotProvidePricingForThisModel'))
   }
 
-  const pricing = cloneTieredPricingConfig(onlineModel.tieredPricing)
+  const officialPricing = onlineModel.tieredPricing
+  const pricing = withCurrentFastMultipliers(cloneTieredPricingConfig(officialPricing), tieredPricing.value)
   const pricingChanged = !tieredPricingConfigsEqual(
     props.model.default_tiered_pricing,
     pricing,
   )
   const pricingSource = buildMultiplierPricingSource(onlineModel, props.model.name)
-  const sourceChanged = !modelsDevPricingSourcesEqual(
-    getModelsDevPricingSourceFromConfig(props.model.config),
-    pricingSource,
-  )
+  const sourceChanged = pricingSourceNeedsUpdate(props.model.config, pricingSource)
   const existingMultiplierConfig = getPricingMultiplierConfig(props.model.config)
-  let nextConfig = withModelsDevPricingSource(props.model.config, pricingSource)
-  if (existingMultiplierConfig) {
-    nextConfig = withPricingMultiplierConfig(nextConfig, {
-      multiplier: 1,
-      base_pricing: pricing,
-      updated_at: new Date().toISOString(),
-    })
-  }
-  const multiplierChanged = Boolean(existingMultiplierConfig) && (
-    existingMultiplierConfig?.multiplier !== 1
-    || !tieredPricingConfigsEqual(existingMultiplierConfig?.base_pricing, pricing)
-  )
+  const multiplierChanged = existingMultiplierConfig?.multiplier !== 1
+    || !tieredPricingConfigsEqual(existingMultiplierConfig.base_pricing, officialPricing)
   let syncedModel: GlobalModelResponse
   if (pricingChanged || sourceChanged || multiplierChanged) {
+    const nextConfig = withSyncedPricingSource(props.model.config, pricingSource, officialPricing)
     const updatedModel = await updateGlobalModel(props.model.id, {
       default_tiered_pricing: pricing,
       config: nextConfig,
@@ -1286,14 +1267,10 @@ async function applyOnlinePricingModel(onlineModel: ModelsDevModelItem) {
       config: nextConfig,
     }
   } else {
-    syncedModel = {
-      ...props.model,
-      default_tiered_pricing: pricing,
-      config: nextConfig,
-    }
+    syncedModel = props.model
   }
   tieredPricing.value = cloneTieredPricingConfig(pricing)
-  form.value.config = { ...nextConfig }
+  form.value.config = { ...syncedModel.config }
   billingMode.value = 'token'
   setSource(props.model.id, pricingSource)
   emit('pricingSynced', syncedModel)
@@ -1329,8 +1306,7 @@ async function syncOnlinePricing() {
 
   syncingOnlinePricing.value = true
   try {
-    const onlineModels = await refreshModelsDevList(false)
-    allModelsCache.value = onlineModels
+    const onlineModels = await loadCatalog(true)
     const candidates = getOnlinePricingCandidates(onlineModels, props.model)
     const onlineModel = resolveOnlinePricingModel(candidates, props.model)
     if (onlineModel) {
@@ -1340,7 +1316,7 @@ async function syncOnlinePricing() {
     }
 
     onlinePricingCandidates.value = candidates
-    selectedOnlinePricingProviderId.value = ''
+    selectedOnlinePricingKey.value = ''
     onlinePricingSourcePopoverOpen.value = true
   } catch (err: unknown) {
     resetOnlinePricingSourceSelection()
@@ -1474,20 +1450,19 @@ async function handleSubmit() {
       success(t('ui.modelUpdated'))
     } else {
       const createData = buildGlobalModelCreatePayload(form.value, finalTieredPricing)
-      if (selectedModel.value) {
-        createData.config = withModelsDevPricingSource(createData.config, {
-          provider_id: selectedModel.value.providerId,
-          provider_name: selectedModel.value.providerName,
-        })
+      const preset = selectedModel.value
+      const source = preset && buildMultiplierPricingSource(preset, createData.name)
+      if (source) {
+        createData.config = withModelsDevPricingSource(createData.config, source)
+        if (preset?.tieredPricing) {
+          createData.config = withPricingMultiplierConfig(createData.config, {
+            base_pricing: preset.tieredPricing,
+          })
+        }
       }
       const createdModel = await createGlobalModel(createData)
       existingModelsCache.value.unshift(createdModel)
-      if (selectedModel.value) {
-        setSource(createdModel.id, {
-          provider_id: selectedModel.value.providerId,
-          provider_name: selectedModel.value.providerName,
-        })
-      }
+      if (source) setSource(createdModel.id, source)
       success(t('ui.modelCreated'))
       clearSelection()
       emit('success')

@@ -31,7 +31,10 @@ export function useModelsDevPricingSourceMigration(
       }
       attemptedModelIds.add(model.id)
       return [async () => {
-        const nextConfig = withModelsDevPricingSource(model.config, localSource)
+        const nextConfig = withModelsDevPricingSource(model.config, {
+          ...localSource,
+          model_id: localSource.model_id || model.name,
+        })
         try {
           const updatedModel = await updateGlobalModel(model.id, { config: nextConfig })
           onModelUpdated({ ...updatedModel, config: nextConfig })

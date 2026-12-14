@@ -41,7 +41,7 @@
           :aria-label="t('models.multiplier.inputAriaLabel', { name: model.display_name || model.name })"
           :data-testid="`model-multiplier-input-${variant}-${model.id}`"
           :placeholder="t('models.multiplier.inputPlaceholder')"
-          @input="inputError = false"
+          @input="handleDraftInput"
           @keydown.enter.prevent="commitEdit('enter')"
           @keydown.esc.prevent="cancelEdit"
           @blur="handleInputBlur"
@@ -147,7 +147,7 @@
               </div>
               <button
                 v-for="candidate in rankedOfficialCandidates"
-                :key="`${candidate.providerId}:${candidate.modelId}`"
+                :key="onlinePricingKey(candidate)"
                 type="button"
                 class="w-full text-left rounded-md px-2 py-1.5 transition-colors hover:bg-muted/80 flex items-start justify-between gap-2"
                 :class="isCurrentCandidate(candidate) ? 'bg-primary/10 ring-1 ring-primary/30' : ''"
@@ -262,7 +262,7 @@
             </div>
             <button
               v-for="candidate in rankedOfficialCandidates"
-              :key="`${candidate.providerId}:${candidate.modelId}`"
+              :key="onlinePricingKey(candidate)"
               type="button"
               class="w-full text-left rounded-md px-2 py-1.5 transition-colors hover:bg-muted/80 flex items-start justify-between gap-2"
               :data-testid="`model-multiplier-option-${candidate.providerId}-${candidate.modelId}`"
@@ -302,7 +302,8 @@ import type { GlobalModelResponse, TieredPricingConfig } from '@/api/endpoints/t
 import { getProviderLogoUrl, type ModelsDevModelItem } from '@/api/models-dev'
 import { Input, Popover, PopoverContent, PopoverTrigger } from '@/components/ui'
 import { useI18n } from '@/i18n'
-import type { ModelsDevPricingSource } from '../composables/useModelsDevPricingSources'
+import { FAST_PRICING_KEYS, fastPriceMultiplier } from './global-model-form-helpers'
+import { matchesPricingSource, onlinePricingKey, type ModelsDevPricingSource } from '../composables/useModelsDevPricingSources'
 import {
   formatModelPrice,
   getFirstTierPrice,
@@ -312,7 +313,6 @@ import {
 import { hideBrokenImage } from '../utils/modelsDevCatalog'
 import {
   formatPriceMultiplier,
-  formatPriceMultiplierNumber,
   parsePriceMultiplierInput,
   rankOfficialModelsForBinding,
   resolveOfficialPricingContext,
@@ -350,7 +350,7 @@ const { t } = useI18n()
 
 const editing = ref(false)
 const draftValue = ref('')
-const initialDraftValue = ref('')
+let draftEdited = false
 const inputError = ref(false)
 const multiplierInputRef = ref<HTMLInputElement | null>(null)
 
@@ -402,9 +402,19 @@ const triggerTooltip = computed(() => {
   const input = formatModelPrice(getFirstTierPrice({ default_tiered_pricing: basePricing }, 'input'))
   const output = formatModelPrice(getFirstTierPrice({ default_tiered_pricing: basePricing }, 'output'))
   const binding = currentBindingLabel.value
-  return binding
+  const summary = binding
     ? t('models.multiplier.tooltipWithSource', { source: binding, input, output })
     : t('models.multiplier.tooltip', { input, output })
+  const lines = [summary]
+  for (const key of FAST_PRICING_KEYS) {
+    const multiplier = fastPriceMultiplier(props.model.default_tiered_pricing, key)
+    if (multiplier === undefined) continue
+    lines.push(t('models.multiplier.fastRate', {
+      provider: key === 'fast' ? 'Claude' : 'OpenAI',
+      multiplier,
+    }))
+  }
+  return lines.join('\n')
 })
 
 const rankedOfficialCandidates = computed(() => (
@@ -414,9 +424,7 @@ const rankedOfficialCandidates = computed(() => (
 function isCurrentCandidate(candidate: ModelsDevModelItem): boolean {
   const source = resolved.value.source
   if (!source) return false
-  const targetModelId = (source.model_id || props.model.name).trim().toLowerCase()
-  return candidate.providerId.trim().toLowerCase() === source.provider_id.trim().toLowerCase()
-    && candidate.modelId.trim().toLowerCase() === targetModelId
+  return matchesPricingSource(candidate, source, props.model.name)
 }
 
 function formatCandidatePrice(candidate: ModelsDevModelItem): string {
@@ -427,17 +435,19 @@ function formatCandidatePrice(candidate: ModelsDevModelItem): string {
 
 function startEditing() {
   if (props.saving || !resolved.value.basePricing) return
-  const initial = resolved.value.status === 'matched' && resolved.value.multiplier !== null
-    ? formatPriceMultiplierNumber(resolved.value.multiplier)
-    : '1'
-  draftValue.value = initial
-  initialDraftValue.value = initial
+  draftValue.value = String(resolved.value.multiplier ?? 1)
+  draftEdited = false
   inputError.value = false
   editing.value = true
   void nextTick(() => {
     multiplierInputRef.value?.focus()
     multiplierInputRef.value?.select()
   })
+}
+
+function handleDraftInput() {
+  draftEdited = true
+  inputError.value = false
 }
 
 function cancelEdit() {
@@ -449,7 +459,7 @@ function cancelEdit() {
 function commitEdit(trigger: 'enter' | 'blur') {
   if (!editing.value || props.saving) return
   const basePricing = resolved.value.basePricing
-  if (!basePricing) {
+  if (!basePricing || (trigger === 'blur' && !draftEdited)) {
     cancelEdit()
     return
   }
@@ -470,21 +480,11 @@ function commitEdit(trigger: 'enter' | 'blur') {
     return
   }
 
-  // On blur, never overwrite custom prices unless the user actually edited the input.
-  if (
-    trigger === 'blur'
-    && resolved.value.status === 'custom'
-    && trimmed === initialDraftValue.value
-  ) {
-    cancelEdit()
-    return
-  }
-
   // If currently matched with the exact same multiplier, no API write is needed.
   if (
     resolved.value.status === 'matched'
     && resolved.value.multiplier !== null
-    && Math.abs(parsed - resolved.value.multiplier) <= 1e-6
+    && parsed === resolved.value.multiplier
   ) {
     cancelEdit()
     return

@@ -214,7 +214,31 @@ afterEach(() => {
 })
 
 describe('ModelManagement inline price multiplier', () => {
+  it('opens with the full saved precision and skips an untouched blur', async () => {
+    const model = persistedModels[0]
+    model.config = { pricing_multiplier: { multiplier: 0.123456, base_pricing: officialOpusPricing } }
+    model.default_tiered_pricing = {
+      tiers: [{
+        up_to: null,
+        input_price_per_1m: 1.23456,
+        output_price_per_1m: 6.1728,
+        cache_creation_price_per_1m: 1.5432,
+        cache_read_price_per_1m: 0.123456,
+      }],
+    }
+    mountView()
+    await settle()
+    document.querySelector<HTMLButtonElement>('[data-testid="model-multiplier-trigger-desktop-model-opus"]')!.click()
+    await settle()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="model-multiplier-input-desktop-model-opus"]')!
+    expect(input.value).toBe('0.123456')
+    input.dispatchEvent(new FocusEvent('blur'))
+    await settle()
+    expect(apiMocks.updateGlobalModel).not.toHaveBeenCalled()
+  })
+
   it('infers official multiplier and updates model pricing immediately on Enter', async () => {
+    persistedModels[0].default_tiered_pricing!.processing_tiers = { fast: { price_multiplier: 5 } }
     mountView()
     await settle()
 
@@ -223,6 +247,7 @@ describe('ModelManagement inline price multiplier', () => {
     )
     expect(trigger).not.toBeNull()
     expect(trigger?.textContent?.trim()).toBe('0.72x')
+    expect(trigger?.title).toContain('Claude Fast = 当前 Standard 首档价格 × 5')
 
     trigger!.click()
     await settle()
@@ -243,6 +268,7 @@ describe('ModelManagement inline price multiplier', () => {
 
     expect(apiMocks.updateGlobalModel).toHaveBeenCalledWith('model-opus', {
       default_tiered_pricing: {
+        processing_tiers: { fast: { price_multiplier: 5 } },
         tiers: [
           {
             up_to: null,
@@ -258,6 +284,7 @@ describe('ModelManagement inline price multiplier', () => {
         models_dev_pricing_source: {
           provider_id: 'anthropic',
           provider_name: 'Anthropic',
+          model_id: 'claude-opus-5-5',
         },
         pricing_multiplier: expect.objectContaining({
           multiplier: 0.5,
@@ -270,6 +297,7 @@ describe('ModelManagement inline price multiplier', () => {
       '[data-testid="model-multiplier-trigger-desktop-model-opus"]',
     )
     expect(updatedTrigger?.textContent?.trim()).toBe('0.5x')
+    expect(updatedTrigger?.title).toContain('Claude Fast = 当前 Standard 首档价格 × 5')
   })
 
   it('binds an alias model to an official model and immediately focuses the multiplier input', async () => {

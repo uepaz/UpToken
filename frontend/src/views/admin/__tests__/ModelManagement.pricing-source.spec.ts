@@ -243,7 +243,9 @@ describe('ModelManagement pricing-source workflow', () => {
         models_dev_pricing_source: {
           provider_id: 'openai',
           provider_name: 'OpenAI',
+          model_id: 'test-model',
         },
+        pricing_multiplier: expect.objectContaining({ base_pricing: pricing, multiplier: 1 }),
       },
     })
     expect(persistedModel.config).toEqual({
@@ -251,8 +253,29 @@ describe('ModelManagement pricing-source workflow', () => {
       models_dev_pricing_source: {
         provider_id: 'openai',
         provider_name: 'OpenAI',
+        model_id: 'test-model',
       },
+      pricing_multiplier: expect.objectContaining({ base_pricing: pricing, multiplier: 1 }),
     })
+  })
+
+  it('keeps configured Fast ratios on batch sync and stores the original online base', async () => {
+    persistedModel.default_tiered_pricing = {
+      tiers: [{ up_to: null, input_price_per_1m: 3, output_price_per_1m: 6 }],
+      processing_tiers: { fast: { price_multiplier: 5 } },
+    }
+    mountView()
+    await settle()
+    document.querySelector<HTMLInputElement>('[data-testid="model-select-desktop-model-1"]')!.click()
+    await settle()
+    findButton('批量操作 (1)').click()
+    await settle()
+    findButton('同步价格与来源 (1)').click()
+    await settle()
+    expect(persistedModel.default_tiered_pricing).toEqual({
+      ...pricing, processing_tiers: { fast: { price_multiplier: 5 } },
+    })
+    expect(persistedModel.config).toMatchObject({ pricing_multiplier: { base_pricing: pricing } })
   })
 
   it('does not render the pricing source in the model list', async () => {
@@ -292,6 +315,7 @@ describe('ModelManagement pricing-source workflow', () => {
         models_dev_pricing_source: {
           provider_id: 'openai',
           provider_name: 'OpenAI',
+          model_id: 'test-model',
         },
       },
     })

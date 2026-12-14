@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import type { ModelsDevModelItem } from '@/api/models-dev'
 
 export interface ModelsDevPricingSource {
   provider_id: string
@@ -8,6 +9,22 @@ export interface ModelsDevPricingSource {
 }
 
 export const MODELS_DEV_PRICING_SOURCE_CONFIG_KEY = 'models_dev_pricing_source'
+
+export function pricingSourceKey(providerId: string, modelId: string): string {
+  return JSON.stringify([providerId.trim().toLowerCase(), modelId.trim().toLowerCase()])
+}
+
+export function onlinePricingKey(item: ModelsDevModelItem): string {
+  return pricingSourceKey(item.providerId, item.modelId)
+}
+
+export function matchesPricingSource(
+  item: ModelsDevModelItem,
+  source: ModelsDevPricingSource,
+  localModelName: string,
+): boolean {
+  return onlinePricingKey(item) === pricingSourceKey(source.provider_id, source.model_id || localModelName)
+}
 
 interface StoredModelsDevPricingSources {
   version: 1
@@ -23,10 +40,10 @@ function normalizePricingSource(value: unknown): ModelsDevPricingSource | null {
   const source = value as Partial<ModelsDevPricingSource>
   const providerId = typeof source.provider_id === 'string' ? source.provider_id.trim() : ''
   const providerName = typeof source.provider_name === 'string' ? source.provider_name.trim() : ''
-  if (!providerId || !providerName) return null
+  if (!providerId) return null
   const normalized: ModelsDevPricingSource = {
     provider_id: providerId,
-    provider_name: providerName,
+    provider_name: providerName || providerId,
   }
   const modelId = typeof source.model_id === 'string' ? source.model_id.trim() : ''
   if (modelId) {
@@ -67,9 +84,16 @@ export function modelsDevPricingSourcesEqual(
   left: ModelsDevPricingSource | null | undefined,
   right: ModelsDevPricingSource | null | undefined,
 ): boolean {
-  return left?.provider_id.trim().toLowerCase() === right?.provider_id.trim().toLowerCase()
-    && left?.provider_name.trim() === right?.provider_name.trim()
-    && (left?.model_id ?? '').trim().toLowerCase() === (right?.model_id ?? '').trim().toLowerCase()
+  if (!left || !right) return !left && !right
+  return pricingSourceKey(left.provider_id, left.model_id ?? '') === pricingSourceKey(right.provider_id, right.model_id ?? '')
+}
+
+export function pricingSourceNeedsUpdate(
+  config: Record<string, unknown> | null | undefined,
+  source: ModelsDevPricingSource,
+): boolean {
+  const saved = getModelsDevPricingSourceFromConfig(config)
+  return !modelsDevPricingSourcesEqual(saved, source) || saved?.provider_name !== source.provider_name
 }
 
 function parseStoredSources(key: string): Record<string, ModelsDevPricingSource> | null {

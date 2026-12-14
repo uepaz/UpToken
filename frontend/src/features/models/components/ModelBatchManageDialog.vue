@@ -223,7 +223,9 @@ import {
   updateGlobalModel,
   type GlobalModelResponse,
 } from '@/api/global-models'
-import { getModelsDevList, type ModelsDevModelItem } from '@/api/models-dev'
+import type { ModelsDevModelItem } from '@/api/models-dev'
+import { useModelsDevPricingCatalog } from '../composables/useModelsDevPricingCatalog'
+import { buildMultiplierPricingSource, withSyncedPricingSource } from '../utils/modelPriceMultiplier'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { useI18n } from '@/i18n'
@@ -233,13 +235,13 @@ import { log } from '@/utils/logger'
 import {
   buildGlobalModelPriceSyncPlan,
   cloneTieredPricingConfig,
+  withCurrentFastMultipliers,
   type GlobalModelPriceSyncEntry,
 } from './global-model-form-helpers'
 import {
-  getModelsDevPricingSourceFromConfig,
-  modelsDevPricingSourcesEqual,
+  pricingSourceNeedsUpdate,
   useModelsDevPricingSources,
-  withModelsDevPricingSource,
+  type ModelsDevPricingSource,
 } from '../composables/useModelsDevPricingSources'
 import { useModelsDevPricingSourceMigration } from '../composables/useModelsDevPricingSourceMigration'
 import { getFirstTierPrice } from '../utils/globalModelPricing'
@@ -282,15 +284,15 @@ function applyBatchModelUpdate(updatedModel: GlobalModelResponse) {
   emit('modelUpdated', updatedModel)
 }
 
-const batchManageOnlineModels = ref<ModelsDevModelItem[]>([])
-
-const batchManageOnlineLoading = ref(false)
+const {
+  models: batchManageOnlineModels,
+  loading: batchManageOnlineLoading,
+  load: loadCatalog,
+} = useModelsDevPricingCatalog()
 
 const GLOBAL_MODELS_BATCH_FETCH_PAGE_SIZE = 1000
 
 let batchManageModelsRequestId = 0
-
-let batchManageOnlineModelsRequest: Promise<void> | null = null
 
 const batchManageSearchQuery = ref('')
 const selectedBatchManageModelIds = computed({
@@ -362,7 +364,9 @@ const filteredBatchManageModels = computed(() => {
 })
 
 const batchPricingProviderOptions = computed(() => {
-  const existingModelNames = new Set(batchManageModels.value.map(model => model.name.trim().toLowerCase()))
+  const existingModelNames = new Set(batchManageModels.value.map(model => (
+    getModelsDevPricingSource(model.id, model.config)?.model_id || model.name
+  ).trim().toLowerCase()))
   const providers = new Map<string, {
     providerId: string
     providerName: string
@@ -397,37 +401,36 @@ const selectedBatchPricingProvider = computed(() => (
   batchPricingProviderOptions.value.find(provider => provider.providerId === batchPricingProviderId.value)
 ))
 
-const batchPricingProviderModels = computed(() => (
-  batchPricingProviderId.value === REMEMBERED_PRICING_PROVIDER_ID
-    ? batchManageOnlineModels.value
-    : batchManageOnlineModels.value.filter(model => model.providerId === batchPricingProviderId.value)
-))
-
-const rememberedBatchPricingProviderIds = computed(() => {
-  if (batchPricingProviderId.value !== REMEMBERED_PRICING_PROVIDER_ID) return undefined
-  const providerIds = new Map<string, string>()
+const batchPricingSources = computed(() => {
+  const sources = new Map<string, ModelsDevPricingSource>()
+  const provider = selectedBatchPricingProvider.value
   for (const model of batchManageModels.value) {
     const source = getModelsDevPricingSource(model.id, model.config)
-    if (source) providerIds.set(model.id, source.provider_id)
+    if (batchPricingProviderId.value === REMEMBERED_PRICING_PROVIDER_ID) {
+      if (source) sources.set(model.id, source)
+    } else if (provider) {
+      sources.set(model.id, {
+        provider_id: provider.providerId,
+        provider_name: provider.providerName,
+        model_id: source?.model_id || model.name,
+      })
+    }
   }
-  return providerIds
+  return sources
 })
 
 const batchPriceSyncPlan = computed(() => (
   buildGlobalModelPriceSyncPlan(
     batchManageModels.value,
-    batchPricingProviderModels.value,
-    rememberedBatchPricingProviderIds.value,
+    batchManageOnlineModels.value,
+    batchPricingSources.value,
   )
 ))
 
 function doesBatchEntryNeedSourcePersistence(entry: GlobalModelPriceSyncEntry): boolean {
-  return !modelsDevPricingSourcesEqual(
-    getModelsDevPricingSourceFromConfig(entry.model.config),
-    {
-      provider_id: entry.onlineModel.providerId,
-      provider_name: entry.onlineModel.providerName,
-    },
+  return pricingSourceNeedsUpdate(
+    entry.model.config,
+    buildMultiplierPricingSource(entry.onlineModel, entry.model.name),
   )
 }
 
@@ -452,8 +455,8 @@ const selectedBatchManageModels = computed(() => (
 const selectedBatchPriceSyncPlan = computed(() => (
   buildGlobalModelPriceSyncPlan(
     selectedBatchManageModels.value,
-    batchPricingProviderModels.value,
-    rememberedBatchPricingProviderIds.value,
+    batchManageOnlineModels.value,
+    batchPricingSources.value,
   )
 ))
 
@@ -602,22 +605,12 @@ function toggleAllBatchManageModels() {
 }
 
 async function loadBatchManageOnlineModels() {
-  if (batchManageOnlineModels.value.length > 0) return
-  if (batchManageOnlineModelsRequest) return batchManageOnlineModelsRequest
-
-  batchManageOnlineModelsRequest = (async () => {
-    batchManageOnlineLoading.value = true
-    try {
-      batchManageOnlineModels.value = await getModelsDevList(false)
-    } catch (err: unknown) {
-      log.error('加载在线模型价格失败:', err)
-      showError(parseApiError(err, t('ui.failedToLoadOnlineModelPricing')), t('ui.failedToLoad'))
-    } finally {
-      batchManageOnlineLoading.value = false
-      batchManageOnlineModelsRequest = null
-    }
-  })()
-  return batchManageOnlineModelsRequest
+  try {
+    await loadCatalog()
+  } catch (err: unknown) {
+    log.error('加载在线模型价格失败:', err)
+    showError(parseApiError(err, t('ui.failedToLoadOnlineModelPricing')), t('ui.failedToLoad'))
+  }
 }
 
 async function confirmBatchSyncPrices() {
@@ -661,12 +654,12 @@ async function confirmBatchSyncPrices() {
         if (!onlinePricing) {
           throw new Error(t('models.management.batch.catalogMissingPrice'))
         }
-        const pricing = cloneTieredPricingConfig(onlinePricing)
-        const source = {
-          provider_id: entry.onlineModel.providerId,
-          provider_name: entry.onlineModel.providerName,
-        }
-        const nextConfig = withModelsDevPricingSource(entry.model.config, source)
+        const pricing = withCurrentFastMultipliers(
+          cloneTieredPricingConfig(onlinePricing),
+          entry.model.default_tiered_pricing,
+        )
+        const source = buildMultiplierPricingSource(entry.onlineModel, entry.model.name)
+        const nextConfig = withSyncedPricingSource(entry.model.config, source, onlinePricing)
         const updatedModel = await updateGlobalModel(entry.model.id, {
           default_tiered_pricing: pricing,
           config: nextConfig,
