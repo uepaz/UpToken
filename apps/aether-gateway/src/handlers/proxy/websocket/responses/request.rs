@@ -243,6 +243,9 @@ pub(super) fn prepare_responses_lite_continuation(
     event: &Value,
     stored: &ResponsesLiteStaticConfig,
 ) -> Result<Value, &'static str> {
+    if crate::ai_serving::has_native_persistent_reasoning(event) {
+        return Err("responses_lite_continuation_static_config_changed");
+    }
     let observation = observe_responses_lite_static_config(event)?;
     if observation
         .tools
@@ -514,10 +517,10 @@ pub(super) fn planned_request_uses_codex_responses_lite(
             .provider_api_format
             .as_deref()
             .is_some_and(crate::ai_serving::is_openai_responses_family_format);
-    let final_body_supports_lite = decision
-        .provider_request_body
-        .as_ref()
-        .is_none_or(|body| body.get("context_management").is_none_or(Value::is_null));
+    let final_body_supports_lite = decision.provider_request_body.as_ref().is_none_or(|body| {
+        body.get("context_management").is_none_or(Value::is_null)
+            && !crate::ai_serving::has_native_persistent_reasoning(body)
+    });
     decision_is_codex_responses
         && normalization.uses_codex_responses_lite()
         && final_body_supports_lite
@@ -642,6 +645,25 @@ mod tests {
         let outbound = normalize_followup_response_create(event, "provider-model", normalization)
             .expect("continuation should normalize");
         serde_json::from_str(&outbound).expect("normalized event should be JSON")
+    }
+
+    #[test]
+    fn persistent_continuation_keeps_clock_and_deadline_without_lite_projection() {
+        let event = json!({
+            "type":"response.create", "model":"public-model",
+            "previous_response_id":"resp_123",
+            "reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},
+            "tools":[{"type":"clock"}],
+            "input":[{"type":"function_call_output","call_id":"call_1","output":"ok"}]
+        });
+        let normalized = normalized_continuation(
+            &event,
+            &ResponsesWebSocketBodyNormalization::for_tests("gpt-5.6-sol")
+                .with_provider_type_for_tests("codex"),
+        );
+        for field in ["tools", "reasoning", "previous_response_id", "input"] {
+            assert_eq!(normalized[field], event[field], "{field}");
+        }
     }
 
     #[test]

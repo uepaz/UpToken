@@ -30,6 +30,27 @@
 
 Apps 文件上传属于 CLI 的 ChatGPT Apps 专用路径，普通自定义 API 提供商不会启动该流程；本次不将其伪装成通用 Responses 路由。`aether-vscodex` 的 app-server UI 协议版本属于独立客户端，不覆盖成 CLI 版本。
 
+## GPT-6.3 Astra 持续推理
+
+**Codex 客户端档位**。当上游类型为 `codex`，且实际映射到 `gpt-6.3-astra`、其日期快照或能力卡声明支持 `persistent` 的模型时，网关按 Codex 兼容约定把 `reasoning.effort` 的 `persistent` 映射为 `disabled`。该模式由客户端管理任务指令和时间预算。普通 OpenAI 和自定义 Responses 渠道使用下方的原生请求格式。
+
+**原生 Responses 请求**。向 `POST /v1/responses` 发送以下请求，或将相同字段放入 WebSocket 的 `response.create` 事件。
+
+```json
+{
+  "model": "gpt-6.3-astra",
+  "input": "检查赛程中的时间冲突并逐项验证约束。",
+  "tools": [{ "type": "clock" }],
+  "reasoning": { "experimental": { "persistent": { "deadline": "24h" } } }
+}
+```
+
+使用托管的 `clock` 工具，省略 `reasoning.effort`、`truncation` 和 `conversation`，关闭多智能体模式。参数冲突时，网关在 `error.param` 指出对应字段。原生持续推理使用标准 Responses，跳过 Lite 转换和默认推理强度注入。路由会跳过需要转换为其他协议的候选。
+
+续接时每次重发 `reasoning` 和 `tools`。无状态 HTTP 从首轮起使用 `store: false` 和 `include: ["reasoning.encrypted_content"]`，按原顺序回放完整输出。需要重设截止时间时，在工具结果后追加带有相同持续推理设置的 `configuration_update`。WebSocket 续接使用当前连接的 `previous_response_id`，从 Lite 切换到原生模式时另起响应链。
+
+HTTP 创建请求可透传 `background: true`。当前网关的 Responses 路由范围为创建、压缩和 WebSocket 交互，后台结果轮询 `GET /v1/responses/{id}` 和取消操作仍需上游直接提供。`24h` 表示推理预算，连接超时沿用网关和上游的配置。
+
 验证命令：
 
 ```bash

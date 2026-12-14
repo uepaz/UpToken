@@ -64,6 +64,9 @@ pub(crate) fn backend_field_count(body: &Value) -> usize {
                     .count()
             });
     let count_item = |item: &Value| {
+        if crate::formats::openai::responses::persistent::is_persistent_update(item) {
+            return 0;
+        }
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
         if matches!(kind, "other" | "configuration_update") {
             return 1;
@@ -127,6 +130,9 @@ fn clean_backend_fields(body: &mut Value, rules: Option<&Value>) -> Result<usize
         let owns_reasoning = owns("reasoning");
         if let Some(input) = object.get_mut("input") {
             let mut visit = |item: &mut Value| {
+                if crate::formats::openai::responses::persistent::is_persistent_update(item) {
+                    return true;
+                }
                 let Some(item) = item.as_object_mut() else {
                     return true;
                 };

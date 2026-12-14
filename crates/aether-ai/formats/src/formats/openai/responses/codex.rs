@@ -1025,6 +1025,7 @@ fn apply_codex_model_request_capabilities(
     provider_api_format: &str,
     capabilities: &CodexResponsesModelCapabilities,
     body_rules: Option<&Value>,
+    native_persistent: bool,
 ) {
     if is_openai_image_request(provider_api_format) {
         return;
@@ -1047,7 +1048,19 @@ fn apply_codex_model_request_capabilities(
     if !is_openai_responses_compact_request(provider_api_format)
         && !body_rules_handle_path(body_rules, "include")
     {
-        let include = if body_object.get("reasoning").is_some_and(Value::is_object) {
+        let include = if native_persistent {
+            let mut include = match body_object.remove("include") {
+                Some(Value::Array(items)) => items,
+                _ => Vec::new(),
+            };
+            if !include
+                .iter()
+                .any(|item| item == CODEX_REASONING_ENCRYPTED_CONTENT_INCLUDE)
+            {
+                include.push(json!(CODEX_REASONING_ENCRYPTED_CONTENT_INCLUDE));
+            }
+            Value::Array(include)
+        } else if body_object.get("reasoning").is_some_and(Value::is_object) {
             json!([CODEX_REASONING_ENCRYPTED_CONTENT_INCLUDE])
         } else {
             json!([])
@@ -1273,6 +1286,7 @@ fn codex_responses_lite_supports_context_management(context_management: Option<&
 fn codex_responses_lite_supports_request_body(provider_request_body: Option<&Value>) -> bool {
     provider_request_body.is_none_or(|body| {
         codex_responses_lite_supports_context_management(body.get("context_management"))
+            && !crate::has_native_persistent_reasoning(body)
     })
 }
 
@@ -1720,6 +1734,7 @@ fn apply_codex_openai_responses_special_body_edits_with_source_model_and_capabil
         return;
     }
 
+    let native_persistent = crate::has_native_persistent_reasoning(provider_request_body);
     let Some(body_object) = provider_request_body.as_object_mut() else {
         return;
     };
@@ -1781,9 +1796,10 @@ fn apply_codex_openai_responses_special_body_edits_with_source_model_and_capabil
         &bundled_capabilities
     };
     let standard_contract_capabilities = (capabilities.use_responses_lite
-        && !codex_responses_lite_supports_context_management(
-            body_object.get("context_management"),
-        ))
+        && (native_persistent
+            || !codex_responses_lite_supports_context_management(
+                body_object.get("context_management"),
+            )))
     .then(|| CodexResponsesModelCapabilities {
         use_responses_lite: false,
         ..capabilities.clone()
@@ -1796,17 +1812,21 @@ fn apply_codex_openai_responses_special_body_edits_with_source_model_and_capabil
             effective_provider_model.as_str(),
             source_model,
         );
-    ensure_codex_reasoning_defaults(
-        body_object,
-        capabilities,
-        supports_reasoning_mode,
-        body_rules,
-    );
+    if !native_persistent {
+        ensure_codex_reasoning_defaults(
+            body_object,
+            capabilities,
+            supports_reasoning_mode,
+            body_rules,
+        );
+        super::persistent::map_codex_effort(body_object, &effective_provider_model, capabilities);
+    }
     apply_codex_model_request_capabilities(
         body_object,
         provider_api_format,
         capabilities,
         body_rules,
+        native_persistent,
     );
     apply_codex_responses_lite_body_contract(body_object, capabilities, websocket_continuation);
     strip_codex_cache_control_fields(provider_request_body);

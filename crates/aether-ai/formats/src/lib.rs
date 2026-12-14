@@ -59,6 +59,9 @@ pub use formats::openai::responses::codex::{
     resolve_codex_responses_model_capabilities, CodexAuthIdentity, CodexResponsesModelCapabilities,
     CODEX_MODEL_CATALOG_METADATA_FIELD, CODEX_RESPONSES_LITE_HEADER,
 };
+pub use formats::openai::responses::persistent::{
+    has_native_persistent_reasoning, requires_persistent_responses, validate_persistent_reasoning,
+};
 pub use formats::openai::responses::request::{
     validate_openai_responses_request_contract, OpenAiResponsesRequestContractViolation,
 };

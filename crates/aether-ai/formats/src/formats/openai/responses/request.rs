@@ -78,6 +78,9 @@ pub fn validate_openai_responses_request_contract(
     let Some(object) = body.as_object() else {
         return Ok(());
     };
+    if crate::is_openai_responses_format(target_api_format) {
+        crate::validate_persistent_reasoning(body)?;
+    }
     let multi_agent_enabled = object
         .get("multi_agent")
         .and_then(Value::as_object)

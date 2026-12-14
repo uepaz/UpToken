@@ -185,13 +185,15 @@ pub(crate) use aether_ai_formats::formats::registry::response_adaptation_report_
 pub(crate) use aether_ai_formats::{
     api_format_defaults_to_client_error_failover, api_format_defaults_to_non_stream,
     api_format_permission_covers, codex_responses_lite_tool_is_client_executed,
-    intersect_api_format_allowed_lists, is_embedding_api_format, is_rerank_api_format,
-    normalize_openai_responses_message_item_ids, openai_responses_message_item_id,
-    openai_responses_request_operation, openai_responses_synthetic_reasoning_item_id,
-    provider_compat, request_conversion_report_for_emitted_body,
+    has_native_persistent_reasoning, intersect_api_format_allowed_lists, is_embedding_api_format,
+    is_rerank_api_format, normalize_openai_responses_message_item_ids,
+    openai_responses_message_item_id, openai_responses_request_operation,
+    openai_responses_synthetic_reasoning_item_id, provider_compat,
+    request_conversion_report_for_emitted_body, requires_persistent_responses,
     strip_incompatible_openai_responses_reasoning_items,
-    strip_incompatible_openai_responses_reasoning_items_with_policy, ApiOperation, ClientSurface,
-    RequestConversionRule, OPENAI_RESPONSES_OPERATION_COMPACT,
+    strip_incompatible_openai_responses_reasoning_items_with_policy, validate_persistent_reasoning,
+    ApiOperation, ClientSurface, OpenAiResponsesRequestContractViolation, RequestConversionRule,
+    OPENAI_RESPONSES_OPERATION_COMPACT,
 };
 
 pub(crate) fn plan_kind_matches_api_operation(

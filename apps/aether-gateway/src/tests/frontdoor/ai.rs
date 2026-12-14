@@ -669,6 +669,37 @@ impl MinimalCandidateSelectionReadRepository
 }
 
 #[tokio::test]
+async fn gateway_rejects_persistent_reasoning_with_fixed_effort_before_routing() {
+    let auth = Arc::new(InMemoryAuthApiKeySnapshotRepository::seed([(
+        Some(hash_api_key("sk-persistent")),
+        unrestricted_models_snapshot("key-persistent", "user-persistent"),
+    )]));
+    let gateway = build_router_with_state(
+        AppState::new()
+            .unwrap()
+            .with_data_state_for_tests(GatewayDataState::with_auth_api_key_reader_for_tests(auth)),
+    );
+    let (url, server) = start_server(gateway).await;
+    for stream in [false, true] {
+        let response = reqwest::Client::new()
+            .post(format!("{url}/v1/responses"))
+            .bearer_auth("sk-persistent")
+            .json(&json!({
+                "model":"gpt-6.3-astra", "input":"test", "stream":stream,
+                "tools":[{"type":"clock"}],
+                "reasoning":{"effort":"high","experimental":{"persistent":{"deadline":"24h"}}}
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error = response.json::<serde_json::Value>().await.unwrap();
+        assert_eq!(error["error"]["param"], "reasoning.effort");
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn gateway_handles_public_openai_models_without_hitting_fallback_probe() {
     let fallback_probe_hits = Arc::new(Mutex::new(0usize));
     let fallback_probe_hits_clone = Arc::clone(&fallback_probe_hits);

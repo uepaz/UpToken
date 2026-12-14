@@ -453,6 +453,24 @@ async fn bootstrap_responses_websocket(
             }
         };
 
+    if let Err(error) = crate::ai_serving::validate_persistent_reasoning(&first_event) {
+        send_responses_websocket_error_with_param(
+            client_socket,
+            400,
+            "invalid_request_error",
+            "invalid_persistent_reasoning",
+            error.reason,
+            error.field,
+        )
+        .await;
+        close_client_socket(
+            client_socket,
+            CLOSE_POLICY_VIOLATION,
+            "invalid_persistent_reasoning",
+        )
+        .await;
+        return None;
+    }
     let initial_previous_response_id = first_event
         .get("previous_response_id")
         .and_then(Value::as_str)

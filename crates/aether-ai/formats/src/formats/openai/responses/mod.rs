@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 pub mod codex;
 pub(crate) mod history;
+pub(crate) mod persistent;
 pub mod request;
 pub mod response;
 pub mod spec;

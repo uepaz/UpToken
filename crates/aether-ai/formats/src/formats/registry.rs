@@ -131,6 +131,7 @@ pub fn convert_request_pure_with_context(
     let pure_ctx = ctx.without_runtime_request_edits();
     let source = parse_format(source_format)?;
     let target = parse_format(target_format)?;
+    validate_persistent_conversion(source, target, body)?;
     let normalized_body = normalize_openai_responses_to_chat_body(source, target, body)?;
     let request = parse_request(source_format, &normalized_body, &pure_ctx)?;
     validate_openai_responses_target_contract(target_format, &normalized_body)?;
@@ -154,6 +155,7 @@ pub fn convert_request(
 ) -> Result<Value, FormatError> {
     let source = parse_format(source_format)?;
     let target = parse_format(target_format)?;
+    validate_persistent_conversion(source, target, body)?;
     let direct_target = matches!(
         target,
         FormatId::OpenAiChat | FormatId::ClaudeMessages | FormatId::GeminiGenerateContent
@@ -622,6 +624,25 @@ fn validate_runtime_request_conversion(
             }
             _ => {}
         }
+    }
+    Ok(())
+}
+
+fn validate_persistent_conversion(
+    source: FormatId,
+    target: FormatId,
+    body: &Value,
+) -> Result<(), FormatError> {
+    if source == FormatId::OpenAiResponses
+        && target != FormatId::OpenAiResponses
+        && crate::requires_persistent_responses(body)
+    {
+        return openai_responses_lossy_input(
+            source,
+            target,
+            "reasoning".into(),
+            "Persistent reasoning requires a Responses upstream",
+        );
     }
     Ok(())
 }

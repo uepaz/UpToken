@@ -240,6 +240,22 @@ pub(crate) async fn resolve_local_openai_responses_candidate_payload_parts_with_
     let provider_api_format = eligible.provider_api_format.as_str();
     let normalized_provider_api_format =
         crate::ai_serving::normalize_api_format_alias(provider_api_format);
+    if client_api_format == "openai:responses"
+        && normalized_provider_api_format != "openai:responses"
+        && crate::ai_serving::requires_persistent_responses(body_json)
+    {
+        mark_skipped_local_openai_responses_candidate(
+            state,
+            input,
+            trace_id,
+            candidate,
+            candidate_index,
+            candidate_id,
+            "persistent_requires_responses",
+        )
+        .await;
+        return Ok(None);
+    }
     let transport = Arc::clone(&eligible.transport);
     let transport_profile = crate::ai_serving::transport::resolve_transport_profile(&transport);
     let is_antigravity = is_antigravity_provider_transport(&transport);

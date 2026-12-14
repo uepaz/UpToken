@@ -440,8 +440,14 @@ async fn maybe_forward_public_request_to_tunnel_owner(
     let owner_url =
         crate::tunnel::build_tunnel_affinity_forward_url(&owner.relay_base_url, &affinity_uri)
             .map_err(GatewayError::Internal)?;
-    let is_stream =
-        owner_forward_request_is_stream(parts, decision, buffered_body.unwrap_or(&empty_body));
+    let is_stream = match validate_and_detect_stream_request(
+        parts,
+        decision,
+        buffered_body.unwrap_or(&empty_body),
+    ) {
+        Ok(stream) => stream,
+        Err(error) => return Ok(Some(persistent_request_error(error))),
+    };
     let transport_timeouts =
         crate::provider_transport::resolve_transport_execution_timeouts(&transport);
     let non_stream_timeout =
@@ -648,27 +654,48 @@ fn routing_overlay_allows_affinity_target(
     })
 }
 
-fn owner_forward_request_is_stream(
+fn persistent_request_error(
+    error: crate::ai_serving::OpenAiResponsesRequestContractViolation,
+) -> Response<Body> {
+    use axum::response::IntoResponse;
+    (
+        http::StatusCode::BAD_REQUEST,
+        axum::Json(serde_json::json!({
+            "error": {
+                "type": "invalid_request_error",
+                "code": "invalid_persistent_reasoning",
+                "param": error.field,
+                "message": error.reason,
+            }
+        })),
+    )
+        .into_response()
+}
+
+fn validate_and_detect_stream_request(
     parts: &http::request::Parts,
     decision: &GatewayControlDecision,
     body_bytes: &Bytes,
-) -> bool {
+) -> Result<bool, crate::ai_serving::OpenAiResponsesRequestContractViolation> {
     let Some(plan_kind) =
         crate::ai_serving::api::resolve_execution_runtime_stream_plan_kind(parts, decision)
     else {
-        return false;
+        return Ok(false);
     };
     let Some((body_json, body_base64)) =
         crate::ai_serving::api::parse_direct_request_body(parts, body_bytes)
     else {
-        return false;
+        return Ok(false);
     };
-    crate::ai_serving::api::is_matching_stream_request(
+    if decision.auth_endpoint_signature.as_deref() == Some("openai:responses") {
+        crate::ai_serving::validate_persistent_reasoning(&body_json)?;
+    }
+    Ok(crate::ai_serving::api::is_matching_stream_request(
         plan_kind,
         parts,
         &body_json,
         body_base64.as_deref(),
-    )
+    ))
 }
 
 fn upstream_response_is_sse(headers: &reqwest::header::HeaderMap) -> bool {
@@ -2052,9 +2079,23 @@ async fn proxy_request_inner(
         let buffered_body = buffered_body
             .as_ref()
             .expect("execution runtime/control auth gate should have buffered request body");
-        let stream_request = control_decision.is_some_and(|decision| {
-            owner_forward_request_is_stream(&parts, decision, buffered_body)
-        });
+        let stream_request = match control_decision
+            .map(|decision| validate_and_detect_stream_request(&parts, decision, buffered_body))
+        {
+            Some(Ok(stream)) => stream,
+            Some(Err(error)) => {
+                return Ok(finalize_gateway_response_with_context(
+                    &state,
+                    persistent_request_error(error),
+                    &remote_addr,
+                    &request_context,
+                    EXECUTION_PATH_LOCAL_AI_PUBLIC,
+                    &started_at,
+                    request_permit.take(),
+                ));
+            }
+            None => false,
+        };
         let mut local_execution_exhaustion = None;
         if stream_request {
             let execute_stream_started_at = Instant::now();
@@ -2742,6 +2783,7 @@ fn local_execution_runtime_miss_skip_reason_label(reason: &str) -> &str {
         "endpoint_api_format_changed" => "端点 API 格式已变更",
         "endpoint_inactive" => "端点未启用",
         "format_conversion_disabled" => "格式转换未启用",
+        "persistent_requires_responses" => "持续推理需要支持 Responses 的上游渠道",
         "key_api_format_disabled" => "API Key 未启用该 API 格式",
         "key_inactive" => "API Key 未启用",
         "key_model_disabled" => "API Key 未允许该模型",
@@ -2886,9 +2928,9 @@ mod tests {
         api_key_remote_ip_allowed, buffer_and_normalize_request_body,
         diagnostic_is_auth_api_key_concurrency_limited,
         diagnostic_is_provider_key_capacity_limited, local_execution_runtime_miss_detail,
-        local_execution_runtime_miss_status, owner_forward_request_is_stream,
-        restore_redacted_stream_execution_response, restore_redacted_sync_execution_response,
-        routing_overlay_allows_affinity_target, GatewayControlDecision,
+        local_execution_runtime_miss_status, restore_redacted_stream_execution_response,
+        restore_redacted_sync_execution_response, routing_overlay_allows_affinity_target,
+        validate_and_detect_stream_request, GatewayControlDecision,
         LocalExecutionRuntimeMissDiagnostic, RequestBodyBufferError, RequestBodyBufferPolicy,
     };
     use axum::body::{to_bytes, Body, Bytes};
@@ -2960,7 +3002,7 @@ mod tests {
         );
         let body =
             Bytes::from_static(br#"{"model":"gpt-5.6-sol","input":"find docs","stream":true}"#);
-        let is_stream = owner_forward_request_is_stream(&parts, &decision, &body);
+        let is_stream = validate_and_detect_stream_request(&parts, &decision, &body).unwrap();
         let timeouts = aether_contracts::ExecutionTimeouts {
             total_ms: Some(aether_contracts::MAX_EXECUTION_REQUEST_TIMEOUT_MS),
             first_byte_ms: Some(10),
@@ -3004,16 +3046,18 @@ mod tests {
             Some("openai:chat".to_string()),
         );
 
-        assert!(owner_forward_request_is_stream(
+        assert!(validate_and_detect_stream_request(
             &chat_parts,
             &chat_decision,
             &Bytes::from_static(br#"{"model":"gpt-5.6-sol","stream":true}"#),
-        ));
-        assert!(!owner_forward_request_is_stream(
+        )
+        .unwrap());
+        assert!(!validate_and_detect_stream_request(
             &chat_parts,
             &chat_decision,
             &Bytes::from_static(br#"{"model":"gpt-5.6-sol","stream":false}"#),
-        ));
+        )
+        .unwrap());
 
         let image_request = http::Request::builder()
             .method(Method::POST)
@@ -3029,11 +3073,12 @@ mod tests {
             Some("image".to_string()),
             Some("openai:image".to_string()),
         );
-        assert!(owner_forward_request_is_stream(
+        assert!(validate_and_detect_stream_request(
             &image_parts,
             &image_decision,
             &Bytes::from_static(br#"{"model":"gpt-image-1","stream":true}"#),
-        ));
+        )
+        .unwrap());
 
         let compact_request = http::Request::builder()
             .method(Method::POST)
@@ -3049,11 +3094,12 @@ mod tests {
             Some("responses:compact".to_string()),
             Some("openai:responses:compact".to_string()),
         );
-        assert!(!owner_forward_request_is_stream(
+        assert!(!validate_and_detect_stream_request(
             &compact_parts,
             &compact_decision,
             &Bytes::from_static(br#"{"model":"gpt-5.6-sol","stream":true}"#),
-        ));
+        )
+        .unwrap());
     }
 
     #[test]

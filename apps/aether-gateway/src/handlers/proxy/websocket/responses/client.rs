@@ -255,6 +255,19 @@ pub(super) async fn forward_client_message(
                     }
                 };
 
+            if let Err(error) = crate::ai_serving::validate_persistent_reasoning(&client_event) {
+                send_responses_websocket_error_with_param(
+                    client_socket,
+                    400,
+                    "invalid_request_error",
+                    "invalid_persistent_reasoning",
+                    error.reason,
+                    error.field,
+                )
+                .await;
+                return RelayDisposition::Continue;
+            }
+
             // Build the per-turn planning shape before any policy check, then
             // derive one strong live control snapshot that every stage below
             // shares. The connection's Upgrade-time decision is only the
