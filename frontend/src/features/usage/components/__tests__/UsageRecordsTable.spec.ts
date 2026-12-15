@@ -906,22 +906,6 @@ describe('UsageRecordsTable', () => {
     },
   )
 
-  it('reports settled model costs and discounts on the current admin page', () => {
-    const root = mountUsageRecordsTable([
-      buildRecord({ id: 'one', service_tier: 'priority', pricing_status: 'complete', cost: 0,
-        actual_service_tier: 'default', processing_tier_fallback_reason: 'ignored_default' }),
-      buildRecord({ id: 'two', service_tier: 'ultrafast', pricing_status: 'complete', cost: 6.9,
-        actual_service_tier: 'priority', context_price_delta_usd: 3.3 }),
-      buildRecord({ id: 'three', service_tier: 'priority', pricing_status: 'no_rule', cost: 0 }),
-    ])
-    const stats = root.querySelector('details')?.textContent
-    expect(stats).toContain('Fast 1 · $0.000000')
-    expect(stats).toContain('Ultrafast 1 · $6.900000')
-    expect(stats).toContain('50.0%')
-    expect(stats).toContain('$3.300000')
-    expect(stats).toContain('未匹配计费规则 1')
-  })
-
   it('shows the settled tier separately from the provider request', () => {
     const root = mountUsageRecordsTable([buildRecord({
       service_tier: 'priority', actual_service_tier: 'default', billing_processing_tier: 'standard',

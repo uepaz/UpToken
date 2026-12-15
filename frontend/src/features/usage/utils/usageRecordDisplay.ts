@@ -282,29 +282,3 @@ export function getModelTooltip(record: UsageRecord): string {
     responseModel && responseModel !== requestModel ? `响应模型: ${responseModel}` : null,
   ].filter((line): line is string => Boolean(line)).join('\n') + suffix
 }
-
-export function summarizePagePricing(records: UsageRecord[]) {
-  const fast = { count: 0, cost: 0 }
-  const ultrafast = { count: 0, cost: 0 }
-  let downgraded = 0
-  let fallbacks = 0
-  let noRule = 0
-  let delta = 0
-  for (const record of records) {
-    if (record.pricing_status === 'no_rule') noRule++
-    if (record.pricing_status ? record.pricing_status !== 'complete' : !record.billing_processing_tier) continue
-    const reason = record.processing_tier_fallback_reason
-    if (reason === 'missing_overlay' || reason === 'input_context_tier') fallbacks++
-    delta += record.context_price_delta_usd ?? 0
-    const requested = canonicalServiceTier(normalizeServiceTier(record.service_tier))
-    if (requested !== 'priority' && requested !== 'ultrafast') continue
-    const group = requested === 'priority' ? fast : ultrafast
-    group.count++
-    group.cost += record.cost
-    const actual = normalizeServiceTier(record.actual_service_tier)
-    if (reason !== 'ignored_default' && (actual === 'default' || actual === 'standard' || actual === 'flex' || actual === 'batch'
-      || (requested === 'ultrafast' && canonicalServiceTier(actual) === 'priority'))) downgraded++
-  }
-  const total = fast.count + ultrafast.count
-  return { fast, ultrafast, delta, fallbacks, noRule, downgradeRate: total ? `${(100 * downgraded / total).toFixed(1)}%` : '—' }
-}
