@@ -136,6 +136,14 @@ fn claude_unqualified_version(tokens: &[String]) -> Option<(u64, u64)> {
     None
 }
 
+pub(crate) fn claude_model_supports_fast(model: &str) -> bool {
+    matches!(
+        claude_family_and_version(&split_model_tokens(model)),
+        Some((ClaudeFamily::Opus, Some((5, 0 | 5))))
+            | Some((ClaudeFamily::Fable | ClaudeFamily::Mythos, Some((5, 2))))
+    )
+}
+
 /// Returns true for Claude models from 4.6 onward (including 5.x, Fable, and
 /// Mythos), which use adaptive thinking (`thinking.type = "adaptive"`) instead
 /// of manual `budget_tokens`.

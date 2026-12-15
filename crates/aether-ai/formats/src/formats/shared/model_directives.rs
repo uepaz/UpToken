@@ -8,11 +8,21 @@ pub const MODEL_DIRECTIVE_API_FORMATS: [&str; 6] = [
     "claude:messages",
     "gemini:generate_content",
 ];
-pub const OPENAI_MODEL_DIRECTIVE_SUFFIXES: [&str; 8] = [
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "fast",
+pub const OPENAI_MODEL_DIRECTIVE_SUFFIXES: [&str; 9] = [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "fast",
+    "ultrafast",
 ];
 const OPENAI_SEARCH_MODEL_DIRECTIVE_SUFFIXES: [&str; 7] =
     ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const CLAUDE_MODEL_DIRECTIVE_SUFFIXES: [&str; 6] =
+    ["low", "medium", "high", "xhigh", "max", "fast"];
 pub const CROSS_PROVIDER_MODEL_DIRECTIVE_SUFFIXES: [&str; 5] =
     ["low", "medium", "high", "xhigh", "max"];
 
@@ -180,12 +190,14 @@ pub(crate) fn gemini_minimum_thinking_budget(model: &str, budget: u64) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceTier {
     Priority,
+    Ultrafast,
 }
 
 impl ServiceTier {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "fast" => Some(Self::Priority),
+            "ultrafast" => Some(Self::Ultrafast),
             _ => None,
         }
     }
@@ -193,12 +205,14 @@ impl ServiceTier {
     pub fn as_directive_suffix(self) -> &'static str {
         match self {
             Self::Priority => "fast",
+            Self::Ultrafast => "ultrafast",
         }
     }
 
     pub fn as_openai_value(self) -> &'static str {
         match self {
             Self::Priority => "priority",
+            Self::Ultrafast => "ultrafast",
         }
     }
 }
@@ -410,7 +424,12 @@ pub fn apply_model_directive_overrides_from_model(
                 if is_openai_search {
                     continue;
                 }
-                apply_service_tier_override(&mut patched_body, provider_api_format, *tier)?;
+                apply_service_tier_override(
+                    &mut patched_body,
+                    provider_api_format,
+                    provider_model,
+                    *tier,
+                )?;
                 applied_override = true;
             }
         }
@@ -447,7 +466,7 @@ pub fn default_model_directive_mapping_patch(
             effort,
         )?,
         ModelOverride::ServiceTier(tier) => {
-            apply_service_tier_override(&mut patch, provider_api_format, tier)?
+            apply_service_tier_override(&mut patch, provider_api_format, provider_model, tier)?
         }
     }
     Some(patch)
@@ -459,7 +478,8 @@ pub fn default_model_directive_suffixes(provider_api_format: &str) -> &'static [
             &OPENAI_MODEL_DIRECTIVE_SUFFIXES
         }
         "openai:search" => &OPENAI_SEARCH_MODEL_DIRECTIVE_SUFFIXES,
-        "claude:messages" | "gemini:generate_content" => &CROSS_PROVIDER_MODEL_DIRECTIVE_SUFFIXES,
+        "claude:messages" => &CLAUDE_MODEL_DIRECTIVE_SUFFIXES,
+        "gemini:generate_content" => &CROSS_PROVIDER_MODEL_DIRECTIVE_SUFFIXES,
         _ => &[],
     }
 }
@@ -542,6 +562,7 @@ fn apply_reasoning_effort_override(
 fn apply_service_tier_override(
     provider_request_body: &mut Value,
     provider_api_format: &str,
+    provider_model: &str,
     tier: ServiceTier,
 ) -> Option<()> {
     match crate::normalize_api_format_alias(provider_api_format).as_str() {
@@ -550,6 +571,14 @@ fn apply_service_tier_override(
             "service_tier",
             tier.as_openai_value(),
         ),
+        "claude:messages"
+            if tier == ServiceTier::Priority
+                && crate::provider_compat::claude_thinking::claude_model_supports_fast(
+                    provider_model,
+                ) =>
+        {
+            set_object_string(provider_request_body, "speed", "fast")
+        }
         _ => None,
     }
 }
@@ -1322,6 +1351,20 @@ mod tests {
     }
 
     #[test]
+    fn claude_fast_sets_speed_for_supported_models() {
+        let mut body = json!({"model":"claude-opus-5-5"});
+        apply_model_directive_overrides_from_model(
+            &mut body,
+            "claude:messages",
+            "claude-opus-5-5",
+            "claude-opus-5-5-fast",
+        )
+        .unwrap();
+        assert_eq!(body["speed"], "fast");
+        assert!(body.get("service_tier").is_none());
+    }
+
+    #[test]
     fn applies_fast_suffix_to_openai_service_tier() {
         let mut openai_chat = json!({"model": "gpt-5-upstream"});
         apply_model_directive_overrides_from_model(
@@ -1342,6 +1385,14 @@ mod tests {
         )
         .expect("directive should apply");
         assert_eq!(responses["service_tier"], "priority");
+        apply_model_directive_overrides_from_model(
+            &mut responses,
+            "openai:responses",
+            "gpt-5-upstream",
+            "gpt-5.4-ultrafast",
+        )
+        .expect("ultrafast should apply");
+        assert_eq!(responses["service_tier"], "ultrafast");
 
         let mut search = json!({"model": "gpt-5-upstream"});
         let original = search.clone();

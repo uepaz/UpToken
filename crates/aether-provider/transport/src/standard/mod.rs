@@ -379,6 +379,20 @@ pub fn build_standard_provider_request_headers(
         )
     };
 
+    if input.provider_api_format == "claude:messages"
+        && input.provider_request_body["speed"] == "fast"
+        && input.provider_request_body["model"] == "claude-opus-5"
+    {
+        let beta = headers.entry("anthropic-beta".to_string()).or_default();
+        let required = "fast-mode-2026-02-01";
+        if !beta.split(',').any(|value| value.trim() == required) {
+            if !beta.is_empty() {
+                beta.push(',');
+            }
+            beta.push_str(required);
+        }
+    }
+
     crate::apply_local_auth_config_header_overrides(
         &mut headers,
         input.transport.key.decrypted_auth_config.as_deref(),

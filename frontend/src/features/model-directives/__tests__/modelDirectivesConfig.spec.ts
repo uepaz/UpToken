@@ -30,6 +30,7 @@ describe('modelDirectivesConfig', () => {
       ...REASONING_EFFORTS,
       'ultra',
       'fast',
+      'ultrafast',
     ])
     expect(defaultModelDirectiveSuffixesForApiFormat('openai:responses')).toContain('ultra')
     expect(defaultModelDirectiveSuffixesForApiFormat('openai:search')).toContain('ultra')

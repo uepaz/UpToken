@@ -33,7 +33,7 @@ export const REASONING_EFFORTS = [
 
 export type ReasoningEffort = typeof REASONING_EFFORTS[number]
 
-export const MODEL_DIRECTIVE_SUFFIXES = [...REASONING_EFFORTS, 'ultra', 'fast'] as const
+export const MODEL_DIRECTIVE_SUFFIXES = [...REASONING_EFFORTS, 'ultra', 'fast', 'ultrafast'] as const
 export type ModelDirectiveSuffix = typeof MODEL_DIRECTIVE_SUFFIXES[number]
 
 export const PREFERRED_MODEL_DIRECTIVE_SUFFIX: ModelDirectiveSuffix = 'low'
@@ -49,6 +49,7 @@ export const MODEL_DIRECTIVE_SUFFIX_METADATA: Readonly<
   xhigh: { label: 'xhigh', get description() { return translate('ui.extraHighReasoningEffort') } },
   max: { label: 'max', get description() { return translate('ui.useMaximumReasoningEffortWhenSupported') } },
   ultra: { label: 'ultra', get description() { return translate('ui.codexUltraReasoningPresetForCompatibleCodexModels') } },
+  ultrafast: { label: 'ultrafast', description: 'OpenAI Ultrafast' },
   fast: { label: 'fast', get description() { return translate('ui.fastServiceTier') } },
 }
 
@@ -94,7 +95,7 @@ const CROSS_PROVIDER_SUFFIXES: readonly ModelDirectiveSuffix[] = [
 ]
 
 const OPENAI_SEARCH_SUFFIXES: readonly ModelDirectiveSuffix[] = MODEL_DIRECTIVE_SUFFIXES
-  .filter(suffix => suffix !== 'fast')
+  .filter(suffix => suffix !== 'fast' && suffix !== 'ultrafast')
 
 export function defaultModelDirectiveSuffixesForApiFormat(
   apiFormat: string,
@@ -107,6 +108,7 @@ export function defaultModelDirectiveSuffixesForApiFormat(
     case 'openai:search':
       return OPENAI_SEARCH_SUFFIXES
     case 'claude:messages':
+      return [...CROSS_PROVIDER_SUFFIXES, 'fast']
     case 'gemini:generate_content':
       return CROSS_PROVIDER_SUFFIXES
     default:
@@ -127,7 +129,9 @@ export function modelDirectiveBuiltInMappingPreview(
   if (!normalizedSuffix) return undefined
   if (!modelDirectiveSuffixSupportedForApiFormat(apiFormat, normalizedSuffix)) return undefined
 
+  if (normalizedSuffix === 'ultrafast') return { service_tier: 'ultrafast' }
   if (normalizedSuffix === 'fast') {
+    if (apiFormat === 'claude:messages') return { speed: 'fast' }
     if (apiFormat === 'openai:search') return undefined
     return ['openai:chat', 'openai:responses', 'openai:responses:compact'].includes(apiFormat)
       ? { service_tier: 'priority' }
