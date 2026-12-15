@@ -240,8 +240,8 @@ impl BillingService {
                 // settlement before evaluating every reachable tier as an upper-bound candidate.
                 let selected =
                     self.calculate_with_resolution(pricing, scenario, pricing_resolution.clone())?;
-                if !billing_computation_is_bounded(&selected)
-                    && !(pricing_resolution.has_finite_processing_catalog()
+                if !(billing_computation_is_bounded(&selected)
+                    || pricing_resolution.has_finite_processing_catalog()
                         && billing_computation_is_outside_catalog_context(&selected))
                 {
                     return Ok(None);
