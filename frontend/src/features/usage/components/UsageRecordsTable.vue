@@ -208,23 +208,6 @@
       </Button>
     </template>
 
-    <details
-      v-if="isAdmin && records.length"
-      class="border-b px-4 py-2 text-xs"
-    >
-      <summary class="cursor-pointer text-muted-foreground">
-        {{ t('ui.pageBilling') }} · {{ t('ui.baseCostPreview') }}
-      </summary>
-      <div class="mt-2 flex flex-wrap gap-x-5 gap-y-2 tabular-nums">
-        <span>Fast {{ pagePricing.fast.count }} · ${{ pagePricing.fast.cost.toFixed(6) }}</span>
-        <span>Ultrafast {{ pagePricing.ultrafast.count }} · ${{ pagePricing.ultrafast.cost.toFixed(6) }}</span>
-        <span>{{ t('ui.pageDowngrade') }} {{ pagePricing.downgradeRate }}</span>
-        <span>{{ t('ui.contextDelta') }} ${{ pagePricing.delta.toFixed(6) }}</span>
-        <span>{{ t('ui.pageFallback') }} {{ pagePricing.fallbacks }}</span>
-        <span>{{ t('ui.pageUnknown') }} {{ pagePricing.noRule }}</span>
-      </div>
-    </details>
-
     <!-- 移动端卡片视图 -->
     <div class="md:hidden">
       <div
@@ -903,7 +886,6 @@ import {
   skippedCandidateAriaLabel,
   getApiFormatTooltip,
   getModelTooltip,
-  summarizePagePricing,
 } from '../utils/usageRecordDisplay'
 import type { DateRangeParams, UsageRecord } from '../types'
 import { MultiSelect, TimeRangePicker } from '@/components/common'
@@ -998,7 +980,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const pagePricing = computed(() => summarizePagePricing(props.records))
 
 const USAGE_RECORD_COLUMN_OPTIONS: UsageRecordColumnOption[] = [
   { id: 'time', get label() { return t('ui.time') } },
