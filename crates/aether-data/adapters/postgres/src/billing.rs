@@ -17,6 +17,11 @@ const FIND_MODEL_CONTEXT_SQL: &str = r#"
 SELECT
   p.id AS provider_id,
   CAST(p.billing_type AS TEXT) AS provider_billing_type,
+  CASE p.config->>'fast_downgrade_policy'
+    WHEN 'ignore_default' THEN TRUE
+    WHEN 'trust' THEN FALSE
+    ELSE lower(p.provider_type) = 'codex' AND lower(COALESCE(pak.auth_type, '')) = 'oauth'
+  END AS ignore_default_tier,
   pak.id AS provider_api_key_id,
   pak.rate_multipliers AS provider_api_key_rate_multipliers,
   pak.cache_ttl_minutes AS provider_api_key_cache_ttl_minutes,
@@ -81,6 +86,11 @@ const FIND_MODEL_CONTEXT_BY_MODEL_ID_SQL: &str = r#"
 SELECT
   p.id AS provider_id,
   CAST(p.billing_type AS TEXT) AS provider_billing_type,
+  CASE p.config->>'fast_downgrade_policy'
+    WHEN 'ignore_default' THEN TRUE
+    WHEN 'trust' THEN FALSE
+    ELSE lower(p.provider_type) = 'codex' AND lower(COALESCE(pak.auth_type, '')) = 'oauth'
+  END AS ignore_default_tier,
   pak.id AS provider_api_key_id,
   pak.rate_multipliers AS provider_api_key_rate_multipliers,
   pak.cache_ttl_minutes AS provider_api_key_cache_ttl_minutes,
@@ -1271,7 +1281,7 @@ RETURNING
 "#;
 
 fn map_row(row: &sqlx::postgres::PgRow) -> Result<StoredBillingModelContext, DataLayerError> {
-    StoredBillingModelContext::new(
+    let mut context = StoredBillingModelContext::new(
         row.try_get("provider_id").map_postgres_err()?,
         row.try_get("provider_billing_type").map_postgres_err()?,
         row.try_get("provider_api_key_id").map_postgres_err()?,
@@ -1292,7 +1302,9 @@ fn map_row(row: &sqlx::postgres::PgRow) -> Result<StoredBillingModelContext, Dat
         row.try_get("model_config").map_postgres_err()?,
         row.try_get("model_price_per_request").map_postgres_err()?,
         row.try_get("model_tiered_pricing").map_postgres_err()?,
-    )
+    )?;
+    context.ignore_default_tier = row.try_get("ignore_default_tier").map_postgres_err()?;
+    Ok(context)
 }
 
 fn read_count(row: sqlx::postgres::PgRow) -> Result<u64, DataLayerError> {

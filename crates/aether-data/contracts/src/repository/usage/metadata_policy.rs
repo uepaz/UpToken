@@ -391,6 +391,7 @@ pub fn sanitize_usage_request_metadata_object(source: &Map<String, Value>) -> Op
         insert_known_string(source, &mut target, key, sanitize_reasoning_effort);
     }
     for key in [
+        "client_service_tier",
         PROVIDER_SERVICE_TIER_METADATA_KEY,
         PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY,
     ] {
@@ -823,7 +824,16 @@ fn sanitize_websocket_transport(value: &str) -> Option<String> {
 fn sanitize_reasoning_effort(value: &str) -> Option<String> {
     known_lowercase(
         value,
-        &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+        &[
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "persistent",
+        ],
     )
 }
 
@@ -839,6 +849,7 @@ fn sanitize_service_tier(value: &str) -> Option<String> {
             "flex",
             "free_tier",
             "priority",
+            "ultrafast",
             "standard",
         ],
     )
@@ -1375,6 +1386,7 @@ fn project_pricing_snapshot(value: &Value) -> Option<Value> {
     let source = value.as_object()?;
     let mut target = Map::new();
     for key in [
+        "client_processing_tier",
         "requested_processing_tier",
         "actual_processing_tier",
         "billing_processing_tier",
@@ -1395,8 +1407,93 @@ fn project_pricing_snapshot(value: &Value) -> Option<Value> {
     ] {
         insert_nonnegative_number(source, &mut target, key);
     }
+    insert_nullable_known_string(
+        source,
+        &mut target,
+        "processing_tier_fallback_reason",
+        |reason| {
+            known_lowercase(
+                reason,
+                &[
+                    "missing_overlay",
+                    "input_context_tier",
+                    "ignored_default",
+                    "requested_price_cap",
+                    "upstream_downgrade",
+                ],
+            )
+        },
+    );
+    if let Some(tiers) = source.get("base_tiers").and_then(project_token_price_tiers) {
+        target.insert("base_tiers".into(), tiers);
+    }
+    if let Some(tiers) = source
+        .get("tiered_pricing")
+        .and_then(|pricing| pricing.get("tiers"))
+        .and_then(project_token_price_tiers)
+    {
+        target.insert("tiered_pricing".into(), serde_json::json!({"tiers": tiers}));
+    }
+    insert_u64(source, &mut target, "pricing_at_ms");
+    insert_u64(source, &mut target, "tier_index");
+    if let Some(delta) = source
+        .get("context_price_delta_usd")
+        .filter(|v| v.is_number())
+    {
+        target.insert("context_price_delta_usd".into(), delta.clone());
+    }
     insert_bool(source, &mut target, "is_free_tier");
     (!target.is_empty()).then_some(Value::Object(target))
+}
+
+// Store only bounded numeric rates. Catalog extensions and other processing tiers stay private.
+fn project_token_price_tiers(value: &Value) -> Option<Value> {
+    let tiers = value.as_array()?;
+    if tiers.is_empty() || tiers.len() > 128 {
+        return None;
+    }
+    let mut prices = Vec::with_capacity(tiers.len());
+    for tier in tiers {
+        let source = tier.as_object()?;
+        let mut target = Map::new();
+        for key in [
+            "input_price_per_1m",
+            "output_price_per_1m",
+            "cache_creation_price_per_1m",
+            "cache_read_price_per_1m",
+        ] {
+            insert_nonnegative_number(source, &mut target, key);
+        }
+        if target.is_empty() {
+            return None;
+        }
+        if tier["up_to"].is_null() {
+            target.insert("up_to".into(), Value::Null);
+        } else {
+            insert_nonnegative_number(source, &mut target, "up_to");
+        }
+        if let Some(entries) = tier.get("cache_ttl_pricing").and_then(Value::as_array) {
+            let mut ttl = Vec::new();
+            for entry in entries.iter().take(32).filter_map(Value::as_object) {
+                let mut rates = Map::new();
+                for key in [
+                    "ttl_minutes",
+                    "cache_creation_price_per_1m",
+                    "cache_read_price_per_1m",
+                ] {
+                    insert_nonnegative_number(entry, &mut rates, key);
+                }
+                if rates.contains_key("ttl_minutes") && rates.len() > 1 {
+                    ttl.push(Value::Object(rates));
+                }
+            }
+            if !ttl.is_empty() {
+                target.insert("cache_ttl_pricing".into(), Value::Array(ttl));
+            }
+        }
+        prices.push(Value::Object(target));
+    }
+    Some(Value::Array(prices))
 }
 
 fn sanitize_pricing_source(value: &str) -> Option<String> {
@@ -1775,6 +1872,21 @@ mod tests {
     };
 
     #[test]
+    fn request_metadata_retains_persistent_reasoning() {
+        let metadata = json!({
+            "requested_reasoning_effort": "Persistent",
+            "provider_reasoning_effort": "persistent"
+        });
+        assert_eq!(
+            sanitize_usage_request_metadata(Some(metadata)),
+            Some(json!({
+                "requested_reasoning_effort": "persistent",
+                "provider_reasoning_effort": "persistent"
+            }))
+        );
+    }
+
+    #[test]
     fn projects_delivery_measurements_without_legacy_speed_fields() {
         let timing = json!({
             "output_performance": {"output_tokens": 1616, "duration_ms": 24000,
@@ -2039,6 +2151,7 @@ mod tests {
                 "pricing_snapshot": {
                     "provider_api_key_id": "key-secret",
                     "tiered_pricing": {"tenant": "secret"},
+                    "base_tiers": [{"input_price_per_1m":5, "up_to":null, "extension":"secret", "cache_ttl_pricing":[{"ttl_minutes":60,"cache_creation_price_per_1m":10,"tenant":"secret"}]}],
                     "billing_processing_tier": "priority",
                     "pricing_source": "provider_override",
                     "price_per_request": 0.02,
@@ -2090,6 +2203,12 @@ mod tests {
         assert!(metadata
             .pointer("/settlement_snapshot/pricing_snapshot/provider_api_key_id")
             .is_none());
+        assert_eq!(
+            metadata.pointer("/settlement_snapshot/pricing_snapshot/base_tiers"),
+            Some(
+                &json!([{"input_price_per_1m":5, "up_to":null,"cache_ttl_pricing":[{"ttl_minutes":60,"cache_creation_price_per_1m":10}]}])
+            )
+        );
         assert!(metadata
             .pointer("/settlement_snapshot/pricing_snapshot/tiered_pricing")
             .is_none());

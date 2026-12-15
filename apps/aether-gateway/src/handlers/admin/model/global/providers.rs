@@ -79,10 +79,7 @@ pub(crate) async fn build_admin_global_model_providers_payload(
                 "input_price_per_1m": admin_provider_model_effective_input_price(&model),
                 "output_price_per_1m": admin_provider_model_effective_output_price(&model),
                 "price_per_request": model.price_per_request.or(model.global_model_default_price_per_request),
-                "effective_tiered_pricing": model
-                    .tiered_pricing
-                    .clone()
-                    .or(model.global_model_default_tiered_pricing.clone()),
+                "effective_tiered_pricing": aether_billing::effective_tiered_pricing(model.tiered_pricing.as_ref(), model.global_model_default_tiered_pricing.as_ref()),
                 "supports_vision": admin_provider_model_effective_capability(&model, "vision"),
                 "supports_function_calling": admin_provider_model_effective_capability(&model, "function_calling"),
                 "supports_streaming": admin_provider_model_effective_capability(&model, "streaming"),
@@ -170,10 +167,10 @@ pub(crate) async fn build_admin_model_catalog_payload(
             let Some(provider) = provider_ids.get(&model.provider_id) else {
                 continue;
             };
-            let effective_tiered_pricing = model
-                .tiered_pricing
-                .clone()
-                .or_else(|| model.global_model_default_tiered_pricing.clone());
+            let effective_tiered_pricing = aether_billing::effective_tiered_pricing(
+                model.tiered_pricing.as_ref(),
+                model.global_model_default_tiered_pricing.as_ref(),
+            );
             let tier_count = effective_tiered_pricing
                 .as_ref()
                 .and_then(|value| value.get("tiers"))

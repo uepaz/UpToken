@@ -141,6 +141,7 @@ pub(crate) fn retain_first_byte_request_metadata(value: Option<Value>) -> Option
                 | "request_path"
                 | "request_query_string"
                 | "request_path_and_query"
+                | "client_service_tier"
                 | "requested_reasoning_effort"
                 | "provider_reasoning_effort"
                 | "provider_service_tier"
@@ -185,6 +186,10 @@ pub(crate) fn attach_client_request_body_metadata(
     };
     if request_body_is_object {
         object.remove(REQUESTED_REASONING_EFFORT_METADATA_KEY);
+        object.remove("client_service_tier");
+        if let Some(tier) = extract_provider_service_tier_from_body(request_body) {
+            object.insert("client_service_tier".into(), Value::String(tier));
+        }
     }
     if let Some(reasoning_effort) = reasoning_effort {
         object.insert(
@@ -249,7 +254,13 @@ pub(crate) fn attach_provider_request_body_metadata(
 }
 
 pub(crate) fn clear_client_request_body_metadata(metadata: Option<Value>) -> Option<Value> {
-    clear_request_metadata_fields(metadata, &[REQUESTED_REASONING_EFFORT_METADATA_KEY])
+    clear_request_metadata_fields(
+        metadata,
+        &[
+            REQUESTED_REASONING_EFFORT_METADATA_KEY,
+            "client_service_tier",
+        ],
+    )
 }
 
 pub(crate) fn clear_provider_request_body_metadata(metadata: Option<Value>) -> Option<Value> {

@@ -22,6 +22,7 @@ use tokio::task::JoinHandle;
 const INPUT_PRICE_PER_1M: f64 = 3.0;
 const OUTPUT_PRICE_PER_1M: f64 = 15.0;
 const CACHE_CREATION_PRICE_PER_1M: f64 = 3.75;
+const CLAUDE_HOURLY_WRITE_PRICE: f64 = 2.0 * INPUT_PRICE_PER_1M;
 const CACHE_READ_PRICE_PER_1M: f64 = 0.30;
 
 fn run_async_test_on_large_stack<F>(name: &'static str, future: F)
@@ -161,7 +162,7 @@ impl ExpectedUsagePricing {
     fn cache_creation_ephemeral_1h_cost(self) -> f64 {
         billed_cost(
             self.cache_creation_ephemeral_1h_tokens,
-            CACHE_CREATION_PRICE_PER_1M,
+            CLAUDE_HOURLY_WRITE_PRICE,
         )
     }
 
@@ -872,7 +873,12 @@ fn assert_usage_and_pricing(
     );
     assert_eq!(
         stored_usage.settlement_cache_creation_price_per_1m(),
-        Some(CACHE_CREATION_PRICE_PER_1M)
+        // The provider key in this fixture defaults to 60 minutes.
+        Some(if expected.cache_creation_ephemeral_1h_tokens > 0 {
+            CLAUDE_HOURLY_WRITE_PRICE
+        } else {
+            CACHE_CREATION_PRICE_PER_1M
+        })
     );
     assert_eq!(
         stored_usage.settlement_cache_read_price_per_1m(),

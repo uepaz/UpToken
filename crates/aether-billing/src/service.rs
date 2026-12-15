@@ -36,12 +36,108 @@ impl BillingService {
         pricing: &BillingModelPricingSnapshot,
         input: &BillingUsageInput,
     ) -> Result<BillingComputation, ExpressionEvaluationError> {
-        let pricing_resolution = pricing
-            .resolve_pricing_checked(
-                input.requested_processing_tier.as_deref(),
-                input.actual_processing_tier.as_deref(),
-            )
-            .map_err(|err| ExpressionEvaluationError::Failed(err.to_string()))?;
+        let mut normalized = input.clone();
+        (
+            normalized.cache_creation_tokens,
+            normalized.cache_creation_ephemeral_5m_tokens,
+            normalized.cache_creation_ephemeral_1h_tokens,
+        ) = crate::StandardizedUsage::cache_creation_counts(
+            input.cache_creation_tokens,
+            input.cache_creation_ephemeral_5m_tokens,
+            input.cache_creation_ephemeral_1h_tokens,
+        );
+        let input = &normalized;
+        let resolve = |actual| {
+            pricing
+                .resolve_for_format(
+                    input.requested_processing_tier.as_deref(),
+                    actual,
+                    input.api_format.as_deref(),
+                )
+                .map_err(|err| ExpressionEvaluationError::Failed(err.to_string()))
+        };
+        let selected = resolve(input.actual_processing_tier.as_deref())?;
+        let compare = matches!(
+            selected.requested_processing_tier.as_deref(),
+            Some("fast" | "priority" | "ultrafast")
+        ) && selected.actual_processing_tier.is_some();
+        let mut billed = self.calculate_catalog(pricing, input, selected)?;
+        if compare {
+            let mut requested = resolve(None)?;
+            if requested.billing_processing_tier
+                != billed.pricing_resolution.billing_processing_tier
+            {
+                requested.actual_processing_tier =
+                    billed.pricing_resolution.actual_processing_tier.clone();
+                let mut original = self.calculate_catalog(pricing, input, requested)?;
+                if original.cost_result.status == BillingSnapshotStatus::Complete
+                    && (billed.cost_result.status != BillingSnapshotStatus::Complete
+                        || original.cost_result.cost < billed.cost_result.cost)
+                {
+                    original.pricing_resolution.processing_tier_fallback_reason =
+                        Some("requested_price_cap".into());
+                    billed = original;
+                } else if billed
+                    .pricing_resolution
+                    .processing_tier_fallback_reason
+                    .is_none()
+                {
+                    billed.pricing_resolution.processing_tier_fallback_reason =
+                        Some("upstream_downgrade".into());
+                }
+            }
+        }
+        if billed.cost_result.snapshot.tier_index.unwrap_or(0) > 0 {
+            let mut base = billed.pricing_resolution.clone();
+            if let Some(tiers) = base
+                .tiered_pricing
+                .as_mut()
+                .and_then(|p| p.get_mut("tiers"))
+                .and_then(Value::as_array_mut)
+            {
+                tiers.truncate(1);
+                if let Some(first) = tiers.first_mut() {
+                    first["up_to"] = Value::Null;
+                }
+                let baseline = self.calculate_with_resolution(pricing, input, base)?;
+                let delta = quantize_cost(billed.cost_result.cost - baseline.cost_result.cost);
+                billed
+                    .cost_result
+                    .snapshot
+                    .resolved_dimensions
+                    .insert("context_price_delta_usd".into(), json!(delta));
+            }
+        }
+        Ok(billed)
+    }
+
+    fn calculate_catalog(
+        &self,
+        pricing: &BillingModelPricingSnapshot,
+        input: &BillingUsageInput,
+        mut pricing_resolution: BillingPricingResolution,
+    ) -> Result<BillingComputation, ExpressionEvaluationError> {
+        if pricing_resolution.has_finite_processing_catalog() {
+            let context = normalize_total_input_context_for_cache_hit_rate(
+                input.api_format.as_deref(),
+                input.input_tokens,
+                input.cache_creation_tokens,
+                input.cache_read_tokens,
+            );
+            if pricing_resolution
+                .tiered_pricing
+                .as_ref()
+                .is_some_and(|catalog| !pricing_covers_input_context(catalog, context))
+            {
+                let mut standard = pricing
+                    .resolve_for_format(None, None, input.api_format.as_deref())
+                    .map_err(|err| ExpressionEvaluationError::Failed(err.to_string()))?;
+                standard.requested_processing_tier = pricing_resolution.requested_processing_tier;
+                standard.actual_processing_tier = pricing_resolution.actual_processing_tier;
+                standard.processing_tier_fallback_reason = Some("input_context_tier".into());
+                pricing_resolution = standard;
+            }
+        }
         self.calculate_with_resolution(pricing, input, pricing_resolution)
     }
 
@@ -51,7 +147,10 @@ impl BillingService {
         estimate: &BillingAuthorizationEstimateInput,
     ) -> Result<Option<f64>, ExpressionEvaluationError> {
         let Some(pricing_resolutions) = pricing
-            .resolve_authorization_pricing_candidates(estimate.requested_processing_tier.as_deref())
+            .authorization_candidates_for_format(
+                estimate.requested_processing_tier.as_deref(),
+                estimate.api_format.as_deref(),
+            )
             .map_err(|err| ExpressionEvaluationError::Failed(err.to_string()))?
         else {
             return Ok(None);
@@ -93,32 +192,37 @@ impl BillingService {
                 .iter()
                 .any(|resolution| resolution.tiered_pricing.is_some())
         {
-            let mut cache_creation = base_input.clone();
+            let mut cached_input = base_input;
+            if crate::token_normalization::uses_separate_cache_counts(
+                cached_input.api_format.as_deref(),
+            ) {
+                cached_input.input_tokens = 0;
+            }
+            let mut cache_creation = cached_input.clone();
             cache_creation.cache_creation_tokens = input_tokens;
             scenarios.push(cache_creation);
 
             if estimate.cache_ttl_minutes.is_none() {
-                let mut cache_creation_5m = base_input.clone();
+                let mut cache_creation_5m = cached_input.clone();
                 cache_creation_5m.cache_creation_tokens = input_tokens;
                 cache_creation_5m.cache_creation_ephemeral_5m_tokens = input_tokens;
                 cache_creation_5m.cache_ttl_minutes = Some(5);
                 scenarios.push(cache_creation_5m);
 
-                let mut cache_creation_1h = base_input.clone();
+                let mut cache_creation_1h = cached_input.clone();
                 cache_creation_1h.cache_creation_tokens = input_tokens;
                 cache_creation_1h.cache_creation_ephemeral_1h_tokens = input_tokens;
                 cache_creation_1h.cache_ttl_minutes = Some(60);
                 scenarios.push(cache_creation_1h);
             }
 
-            let mut cache_read = base_input;
+            let mut cache_read = cached_input;
             cache_read.cache_read_tokens = input_tokens;
             scenarios.push(cache_read);
         }
 
         let mut upper_bound = 0.0_f64;
-        'pricing_catalogs: for pricing_resolution in pricing_resolutions {
-            let is_requested_catalog = pricing_resolution.bills_requested_processing_tier();
+        for pricing_resolution in pricing_resolutions {
             for scenario in &scenarios {
                 let total_input_context = normalize_total_input_context_for_cache_hit_rate(
                     scenario.api_format.as_deref(),
@@ -136,12 +240,10 @@ impl BillingService {
                 // settlement before evaluating every reachable tier as an upper-bound candidate.
                 let selected =
                     self.calculate_with_resolution(pricing, scenario, pricing_resolution.clone())?;
-                if !billing_computation_is_bounded(&selected) {
-                    if !is_requested_catalog
-                        && billing_computation_is_outside_catalog_context(&selected)
-                    {
-                        continue 'pricing_catalogs;
-                    }
+                if !billing_computation_is_bounded(&selected)
+                    && !(pricing_resolution.has_finite_processing_catalog()
+                        && billing_computation_is_outside_catalog_context(&selected))
+                {
                     return Ok(None);
                 }
 
@@ -909,13 +1011,14 @@ mod tests {
 
     use super::BillingService;
     use crate::{
-        BillingAuthorizationEstimateInput, BillingModelPricingSnapshot, BillingPricingSource,
-        BillingSnapshotStatus, BillingUsageInput,
+        BillingAuthorizationEstimateInput, BillingModelPricingSnapshot, BillingSnapshotStatus,
+        BillingUsageInput,
     };
 
     fn pricing() -> BillingModelPricingSnapshot {
         BillingModelPricingSnapshot {
             provider_id: "provider-1".to_string(),
+            ignore_default_tier: false,
             provider_billing_type: Some("pay_as_you_go".to_string()),
             provider_api_key_id: Some("key-1".to_string()),
             provider_api_key_rate_multipliers: Some(json!({"openai:chat": 0.5})),
@@ -1183,37 +1286,31 @@ mod tests {
     }
 
     #[test]
-    fn response_actual_tier_does_not_override_requested_catalog() {
-        let cases = ["default", "flex", "priority"];
-
-        for actual in cases {
+    fn fast_only_downgrades_on_confirmed_response_tiers() {
+        for (actual, expected, price) in [
+            ("default", "standard", 5.0),
+            ("standard", "standard", 5.0),
+            ("flex", "flex", 2.5),
+            ("priority", "priority", 10.0),
+            ("auto", "priority", 10.0),
+        ] {
             let result = BillingService::new()
                 .calculate(
                     &processing_pricing(),
                     &processing_usage(Some("priority"), Some(actual), 100),
                 )
-                .expect("processing tier should resolve");
-
-            assert_eq!(result.cost_result.status, BillingSnapshotStatus::Complete);
+                .unwrap();
             assert_eq!(
                 result.pricing_resolution.actual_processing_tier.as_deref(),
                 Some(actual)
             );
             assert_eq!(
                 result.pricing_resolution.billing_processing_tier.as_deref(),
-                Some("priority")
+                Some(expected)
             );
             assert_eq!(
                 result.cost_result.snapshot.resolved_variables["input_price_per_1m"],
-                json!(10.0)
-            );
-            assert_eq!(
-                result.cost_result.snapshot.resolved_variables["cache_creation_price_per_1m"],
-                json!(12.5)
-            );
-            assert_eq!(
-                result.pricing_resolution.tiered_pricing_source,
-                Some(BillingPricingSource::ProviderOverride)
+                price
             );
         }
     }
@@ -1424,17 +1521,17 @@ mod tests {
     }
 
     #[test]
-    fn finite_processing_catalog_fails_only_on_requested_catalog_bounds() {
+    fn finite_fast_catalog_continues_at_final_fast_rate() {
         let priority = BillingService::new()
             .calculate(
                 &processing_pricing(),
                 &processing_usage(Some("priority"), Some("priority"), 300_000),
             )
             .expect("billing should calculate");
-        assert_eq!(priority.cost_result.status, BillingSnapshotStatus::NoRule);
+        assert_eq!(priority.cost_result.status, BillingSnapshotStatus::Complete);
         assert_eq!(
-            priority.cost_result.snapshot.missing_required,
-            vec!["input_context_tier"]
+            priority.cost_result.snapshot.resolved_variables["output_price_per_1m"],
+            60.0
         );
 
         let conflicting_actual = BillingService::new()
@@ -1457,12 +1554,78 @@ mod tests {
     }
 
     #[test]
-    fn fast_multiplier_uses_one_fixed_first_band_above_context_threshold() {
+    fn fast_charge_includes_both_long_input_and_output_premiums() {
+        let mut pricing = processing_pricing();
+        pricing.model_tiered_pricing =
+            Some(json!({"processing_tiers":{"priority":{"price_multiplier":2.0}}}));
+        let mut input = processing_usage(Some("fast"), Some("priority"), 300_000);
+        input.cache_creation_tokens = 0;
+        input.output_tokens = 10_000;
+        let result = BillingService::new().calculate(&pricing, &input).unwrap();
+        assert_eq!(result.actual_total_cost, 6.9);
+        input.actual_processing_tier = Some("default".into());
+        let downgraded = BillingService::new().calculate(&pricing, &input).unwrap();
+        assert_eq!(downgraded.actual_total_cost, 3.45);
+    }
+
+    #[test]
+    fn openai_aliases_and_ultrafast_share_the_correct_downgrade_policy() {
+        let mut pricing = processing_pricing();
+        pricing.model_tiered_pricing = Some(json!({"processing_tiers": {
+            "priority": {"price_multiplier":2}, "fast":{"price_multiplier":6}, "ultrafast":{"price_multiplier":6}
+        }}));
+        let service = BillingService::new();
+        let charge = |p: &BillingModelPricingSnapshot, requested, actual| {
+            let mut input = processing_usage(Some(requested), Some(actual), 300_000);
+            input.cache_creation_tokens = 0;
+            input.output_tokens = 10_000;
+            service.calculate(p, &input).unwrap().actual_total_cost
+        };
+        assert_eq!(charge(&pricing, "fast", "fast"), 6.9);
+        assert_eq!(charge(&pricing, "priority", "fast"), 6.9);
+        assert_eq!(charge(&pricing, "ultrafast", "priority"), 6.9);
+        assert_eq!(charge(&pricing, "ultrafast", "default"), 3.45);
+        pricing.ignore_default_tier = true;
+        assert_eq!(charge(&pricing, "priority", "default"), 6.9);
+        pricing.ignore_default_tier = false;
+        pricing.model_tiered_pricing.as_mut().unwrap()["processing_tiers"]["priority"]
+            ["price_multiplier"] = json!(0);
+        assert_eq!(charge(&pricing, "priority", "default"), 0.0);
+        let mut estimate = BillingAuthorizationEstimateInput::new("chat", 300_000);
+        estimate.api_format = Some("openai:chat".into());
+        estimate.requested_processing_tier = Some("fast".into());
+        assert_eq!(
+            service
+                .estimate_authorization_cost_upper_bound(&pricing, &estimate)
+                .unwrap(),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn contradictory_hourly_counts_cannot_inflate_the_bill() {
+        let mut pricing = processing_pricing();
+        pricing.global_model_name = "claude-test".into();
+        let mut input = BillingUsageInput::new("chat");
+        input.api_format = Some("claude:messages".into());
+        input.cache_creation_tokens = 100;
+        input.cache_creation_ephemeral_5m_tokens = 100;
+        input.cache_creation_ephemeral_1h_tokens = 100;
+        let bill = BillingService::new().calculate(&pricing, &input).unwrap();
+        assert_eq!(bill.actual_total_cost, 0.0008125);
+        assert_eq!(
+            bill.cost_result.snapshot.resolved_dimensions["total_input_context"],
+            100
+        );
+    }
+
+    #[test]
+    fn fast_multiplier_tracks_the_current_context_band() {
         let pricing = BillingModelPricingSnapshot {
             default_tiered_pricing: Some(json!({
                 "tiers": [
                     {
-                        "up_to": 271999,
+                        "up_to": 272000,
                         "input_price_per_1m": 5.0,
                         "output_price_per_1m": 30.0
                     },
@@ -1480,7 +1643,7 @@ mod tests {
             ..pricing()
         };
 
-        for input_tokens in [271_999, 272_000, 300_000] {
+        for input_tokens in [271_999, 272_000, 272_001, 300_000] {
             let result = BillingService::new()
                 .calculate(
                     &pricing,
@@ -1494,13 +1657,11 @@ mod tests {
             );
             assert_eq!(
                 result.cost_result.snapshot.resolved_variables["input_price_per_1m"],
-                json!(10.0),
-                "Fast must use the first Standard band at context {input_tokens}"
+                if input_tokens <= 272_000 { 10.0 } else { 20.0 }
             );
             assert_eq!(
                 result.cost_result.snapshot.resolved_variables["output_price_per_1m"],
-                json!(60.0),
-                "Fast output must remain fixed at context {input_tokens}"
+                if input_tokens <= 272_000 { 60.0 } else { 90.0 }
             );
         }
     }
@@ -1528,7 +1689,12 @@ mod tests {
                 BillingSnapshotStatus::Complete,
                 Some(10.0),
             ),
-            ("priority", 272_001, BillingSnapshotStatus::NoRule, None),
+            (
+                "priority",
+                272_001,
+                BillingSnapshotStatus::Complete,
+                Some(10.0),
+            ),
         ];
 
         for (actual, input_tokens, status, input_price) in cases {
@@ -1627,8 +1793,8 @@ mod tests {
         assert_eq!(
             service
                 .estimate_authorization_cost_upper_bound(&processing_pricing(), &estimate)
-                .expect("ineligible requested catalog should resolve"),
-            None
+                .expect("Fast must cover long contexts"),
+            Some(3.75)
         );
     }
 
@@ -1658,7 +1824,7 @@ mod tests {
     }
 
     #[test]
-    fn authorization_estimate_bounds_only_the_requested_catalog() {
+    fn authorization_estimate_bounds_the_requested_rate_before_downgrade() {
         let service = BillingService::new();
         let mut estimate = BillingAuthorizationEstimateInput::new("chat", 100_000);
         estimate.api_format = Some("openai:responses".to_string());
@@ -1710,7 +1876,7 @@ mod tests {
             service
                 .estimate_authorization_cost_upper_bound(&processing_pricing(), &estimate)
                 .expect("finite catalog estimate should resolve"),
-            None
+            Some(3.7506)
         );
     }
 
@@ -2213,6 +2379,7 @@ mod tests {
     fn five_minute_cache_ttl_uses_base_cache_prices() {
         let pricing = BillingModelPricingSnapshot {
             provider_id: "provider-1".to_string(),
+            ignore_default_tier: false,
             provider_billing_type: Some("pay_as_you_go".to_string()),
             provider_api_key_id: Some("key-1".to_string()),
             provider_api_key_rate_multipliers: None,
@@ -2288,6 +2455,7 @@ mod tests {
     fn one_hour_cache_ttl_keeps_base_cache_read_when_ttl_entry_omits_it() {
         let pricing = BillingModelPricingSnapshot {
             provider_id: "provider-1".to_string(),
+            ignore_default_tier: false,
             provider_billing_type: Some("pay_as_you_go".to_string()),
             provider_api_key_id: Some("key-1".to_string()),
             provider_api_key_rate_multipliers: None,

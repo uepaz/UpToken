@@ -189,10 +189,10 @@ pub fn build_admin_provider_model_response(
     model: &StoredAdminProviderModel,
     now_unix_secs: u64,
 ) -> Value {
-    let effective_tiered_pricing = model
-        .tiered_pricing
-        .clone()
-        .or_else(|| model.global_model_default_tiered_pricing.clone());
+    let effective_tiered_pricing = aether_billing::effective_tiered_pricing(
+        model.tiered_pricing.as_ref(),
+        model.global_model_default_tiered_pricing.as_ref(),
+    );
     let effective_config = merge_admin_provider_model_effective_config(model);
 
     json!({

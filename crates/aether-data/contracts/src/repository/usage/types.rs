@@ -1,4 +1,4 @@
-use aether_ai_formats::normalize_api_format_alias;
+use aether_ai_formats::{has_native_persistent_reasoning, normalize_api_format_alias};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -44,7 +44,8 @@ pub const LIVE_SESSION_METADATA_KEY: &str = "live_session";
 pub const REALTIME_SESSION_METADATA_KEY: &str = "realtime_session";
 
 pub fn extract_provider_reasoning_effort_from_body(value: Option<&Value>) -> Option<String> {
-    let object = value.and_then(Value::as_object)?;
+    let body = value?;
+    let object = body.as_object()?;
     object
         .get("reasoning_effort")
         .and_then(Value::as_str)
@@ -63,6 +64,7 @@ pub fn extract_provider_reasoning_effort_from_body(value: Option<&Value>) -> Opt
                 .and_then(Value::as_str)
         })
         .and_then(normalize_provider_reasoning_effort)
+        .or_else(|| has_native_persistent_reasoning(body).then(|| "persistent".to_string()))
         .or_else(|| {
             // Gemini also nests its payload one level down, so both the flat
             // `generateContent` body and the `v1internal` envelope that carries it are read.
@@ -185,9 +187,17 @@ pub fn extract_provider_actual_service_tier_from_response(value: Option<&Value>)
             })
         })
         .or_else(|| {
-            value
-                .get("usage")
-                .and_then(|usage| extract_provider_service_tier_from_body(Some(usage)))
+            let usage = value.get("usage")?;
+            // Anthropic's capacity tier can be standard even when speed is fast.
+            // Only an explicit speed confirms a downgrade in a Messages usage object.
+            if let Some(speed) = usage
+                .get("speed")
+                .and_then(Value::as_str)
+                .and_then(normalize_provider_service_tier)
+            {
+                return Some(speed);
+            }
+            extract_provider_service_tier_from_body(Some(usage)).filter(|tier| tier != "standard")
         })
         .or_else(|| extract_provider_service_tier_from_body(Some(value)))
 }
@@ -3772,6 +3782,29 @@ mod tests {
 
         assert_eq!(usage.provider_reasoning_effort(), None);
         assert_eq!(usage.provider_service_tier(), None);
+    }
+
+    #[test]
+    fn native_persistent_reasoning_is_reported_for_client_and_provider_requests() {
+        let mut usage = sample_usage();
+        let reasoning = json!({ "experimental": { "persistent": { "deadline": "24h" } } });
+        usage.request_body = Some(json!({
+            "reasoning": reasoning,
+            "tools": [{ "type": "clock" }]
+        }));
+        usage.provider_request_body = Some(json!({
+            "input": [{ "type": "configuration_update", "reasoning": reasoning }],
+            "tools": [{ "type": "clock" }]
+        }));
+
+        assert_eq!(
+            usage.requested_reasoning_effort().as_deref(),
+            Some("persistent")
+        );
+        assert_eq!(
+            usage.provider_reasoning_effort().as_deref(),
+            Some("persistent")
+        );
     }
 
     #[test]

@@ -1,8 +1,10 @@
 use aether_data_contracts::repository::billing::StoredBillingModelContext;
 use aether_data_contracts::repository::usage::{
-    extract_provider_cache_ttl_minutes_from_metadata, failed_usage_is_billable, reported_usage,
-    resolve_provider_cache_ttl_minutes, resolve_provider_service_tier_from_request_capture,
-    CANCELLED_REQUEST_FEE_METADATA_KEY, USAGE_AVAILABLE_METADATA_KEY,
+    extract_provider_actual_service_tier_from_response,
+    extract_provider_cache_ttl_minutes_from_metadata, failed_usage_is_billable,
+    normalize_provider_service_tier, reported_usage, resolve_provider_cache_ttl_minutes,
+    resolve_provider_service_tier_from_request_capture, CANCELLED_REQUEST_FEE_METADATA_KEY,
+    PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY, USAGE_AVAILABLE_METADATA_KEY,
     USAGE_PRICING_AVAILABLE_METADATA_KEY,
 };
 use aether_data_contracts::DataLayerError;
@@ -89,6 +91,38 @@ pub async fn enrich_usage_event_with_billing(
         return Ok(());
     }
 
+    if event.data.cache_creation_input_tokens.is_some()
+        || event
+            .data
+            .cache_creation_ephemeral_5m_input_tokens
+            .is_some()
+        || event
+            .data
+            .cache_creation_ephemeral_1h_input_tokens
+            .is_some()
+    {
+        let count = |v: Option<u64>| i64::try_from(v.unwrap_or_default()).unwrap_or(i64::MAX);
+        let (total, short, hourly) = crate::StandardizedUsage::cache_creation_counts(
+            count(event.data.cache_creation_input_tokens),
+            count(event.data.cache_creation_ephemeral_5m_input_tokens),
+            count(event.data.cache_creation_ephemeral_1h_input_tokens),
+        );
+        event.data.cache_creation_input_tokens = Some(total as u64);
+        if event
+            .data
+            .cache_creation_ephemeral_5m_input_tokens
+            .is_some()
+        {
+            event.data.cache_creation_ephemeral_5m_input_tokens = Some(short as u64);
+        }
+        if event
+            .data
+            .cache_creation_ephemeral_1h_input_tokens
+            .is_some()
+        {
+            event.data.cache_creation_ephemeral_1h_input_tokens = Some(hourly as u64);
+        }
+    }
     let Some(provider_id) = event
         .data
         .provider_id
@@ -98,6 +132,39 @@ pub async fn enrich_usage_event_with_billing(
     else {
         return Ok(());
     };
+    if let Some(context) = event.data.admission_pricing.as_deref().filter(|pricing| {
+        pricing.provider_id == provider_id
+            && event
+                .data
+                .model_id
+                .as_ref()
+                .is_none_or(|id| pricing.model_id.as_ref() == Some(id))
+            && event
+                .data
+                .global_model_id
+                .as_ref()
+                .is_none_or(|id| &pricing.global_model_id == id)
+            && pricing
+                .provider_api_key_id
+                .as_ref()
+                .is_none_or(|id| event.data.provider_api_key_id.as_ref() == Some(id))
+    }) {
+        let pricing = BillingModelPricingSnapshot::from(context);
+        let computation = calculate_billing_computation(&pricing, event)?;
+        apply_billing_computation(event, &pricing, computation)?;
+        if let Some(at) = event.data.pricing_at_ms {
+            if let Some(snapshot) = event
+                .data
+                .request_metadata
+                .as_mut()
+                .and_then(|value| value.pointer_mut("/settlement_snapshot/pricing_snapshot"))
+                .and_then(Value::as_object_mut)
+            {
+                snapshot.insert("pricing_at_ms".into(), json!(at));
+            }
+        }
+        return Ok(());
+    }
     if let Some(model_id) = event
         .data
         .model_id
@@ -232,11 +299,10 @@ fn calculate_billing_computation(
             .data
             .endpoint_api_format
             .clone()
+            .filter(|format| !format.trim().is_empty())
             .or_else(|| event.data.api_format.clone()),
         requested_processing_tier: processing_tiers.requested,
-        // The response-reported tier remains usage audit data, but it is not authoritative for
-        // pricing. Settlement follows the final request that was sent upstream.
-        actual_processing_tier: None,
+        actual_processing_tier: processing_tiers.actual,
         request_count,
         input_tokens: event.data.input_tokens.unwrap_or_default() as i64,
         output_tokens: event.data.output_tokens.unwrap_or_default() as i64,
@@ -291,6 +357,7 @@ fn calculate_billing_computation(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UsageEventProcessingTiers {
     requested: Option<String>,
+    actual: Option<String>,
 }
 
 fn usage_event_processing_tiers(
@@ -302,7 +369,16 @@ fn usage_event_processing_tiers(
         data.request_metadata.as_ref(),
     );
 
-    UsageEventProcessingTiers { requested }
+    let actual = data
+        .request_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get(PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY))
+        .and_then(Value::as_str)
+        .and_then(normalize_provider_service_tier)
+        .or_else(|| {
+            extract_provider_actual_service_tier_from_response(data.response_body.as_ref())
+        });
+    UsageEventProcessingTiers { requested, actual }
 }
 
 fn usage_event_provider_cache_ttl_minutes(
@@ -441,7 +517,13 @@ fn merge_billing_snapshot_metadata(
     let billing_snapshot = serde_json::to_value(snapshot).map_err(|err| {
         DataLayerError::UnexpectedValue(format!("failed to serialize billing snapshot: {err}"))
     })?;
-    let settlement_snapshot = build_settlement_snapshot(pricing, computation);
+    let mut settlement_snapshot = build_settlement_snapshot(pricing, computation);
+    if let Some(client) = request_metadata
+        .as_ref()
+        .and_then(|m| m.get("client_service_tier"))
+    {
+        settlement_snapshot["pricing_snapshot"]["client_processing_tier"] = client.clone();
+    }
 
     let mut metadata = match request_metadata.take() {
         Some(Value::Object(object)) => object,
@@ -488,9 +570,13 @@ fn build_settlement_snapshot(
             "requested_processing_tier": resolution.requested_processing_tier,
             "actual_processing_tier": resolution.actual_processing_tier,
             "billing_processing_tier": resolution.billing_processing_tier,
+            "tier_index": snapshot.tier_index,
+            "context_price_delta_usd": snapshot.resolved_dimensions.get("context_price_delta_usd"),
             "pricing_source": resolution.pricing_source(),
             "tiered_pricing_source": resolution.tiered_pricing_source.map(|source| source.as_str()),
             "processing_tier_price_multiplier": resolution.processing_tier_price_multiplier,
+            "base_tiers": resolution.base_tiers,
+            "processing_tier_fallback_reason": resolution.processing_tier_fallback_reason,
             "price_per_request_source": resolution.price_per_request_source.map(|source| source.as_str()),
             "tiered_pricing": resolution.tiered_pricing,
             "price_per_request": resolution.price_per_request,
@@ -750,6 +836,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_admission_keeps_original_price_and_hold_after_catalog_update() {
+        let lookup = wire_billing_lookup(None, Some(9.0));
+        let mut event = wire_billing_event("wire-admission");
+        event.data.admission_pricing = wire_billing_lookup(None, Some(2.0))
+            .name_context
+            .map(Box::new);
+        event.data.pricing_at_ms = Some(123456);
+        event.data.wallet_hold = Some("hold-test".into());
+        let queued = assert_wire_billing_equivalent(&lookup, event).await;
+        assert_eq!(queued.data.wallet_hold.as_deref(), Some("hold-test"));
+        assert_eq!(queued.data.total_cost_usd, Some(2.0));
+        let metadata = queued.data.request_metadata.unwrap();
+        assert_eq!(
+            metadata["settlement_snapshot"]["pricing_snapshot"]["pricing_at_ms"],
+            123456
+        );
+        assert!(metadata.get("wallet_hold").is_none());
+    }
+
+    #[tokio::test]
     async fn wire_projection_preserves_openai_requested_tier_and_effective_cache_ttl() {
         let lookup = wire_billing_lookup(
             Some(json!({
@@ -778,7 +884,7 @@ mod tests {
         assert_eq!(metadata["billing_dimensions"]["cache_ttl_minutes"], 30);
         assert_eq!(
             metadata["billing_dimensions"]["billing_processing_tier"],
-            "priority"
+            "standard"
         );
         assert!(queued.data.total_cost_usd.unwrap() > 0.0);
     }
@@ -839,11 +945,7 @@ mod tests {
                 );
                 assert_eq!(
                     queued.data.total_cost_usd,
-                    Some(if expected_tier.is_some() {
-                        200.0
-                    } else {
-                        100.0
-                    }),
+                    Some(100.0),
                     "{kind} with {state:?}"
                 );
                 if body.is_null() {
@@ -1192,6 +1294,15 @@ mod tests {
         let tiers = usage_event_processing_tiers(&data);
 
         assert_eq!(tiers.requested.as_deref(), Some("fast"));
+        assert_eq!(tiers.actual.as_deref(), Some("fast"));
+        let mut event = data;
+        event.response_body = Some(json!({"usage": {"service_tier":"standard"}}));
+        assert_eq!(usage_event_processing_tiers(&event).actual, None);
+        event.response_body = Some(json!({"usage": {"speed":"standard"}}));
+        assert_eq!(
+            usage_event_processing_tiers(&event).actual.as_deref(),
+            Some("standard")
+        );
     }
 
     #[test]
@@ -1498,7 +1609,11 @@ mod tests {
         let pricing = metadata
             .pointer("/settlement_snapshot/pricing_snapshot")
             .expect("settlement pricing snapshot");
-        assert_eq!(pricing["billing_processing_tier"], "priority");
+        assert_eq!(pricing["billing_processing_tier"], "standard");
+        assert_eq!(
+            pricing["processing_tier_fallback_reason"],
+            "missing_overlay"
+        );
         assert_eq!(pricing["pricing_source"], "global_default");
         assert_eq!(pricing["tiered_pricing_source"], "global_default");
         assert_eq!(
@@ -1508,7 +1623,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn settlement_uses_requested_processing_tier_catalog_and_ignores_response_tier() {
+    async fn settlement_uses_metadata_downgrade_before_response_body() {
         let lookup = TestLookup {
             name_context: Some(
                 StoredBillingModelContext::new(
@@ -1576,21 +1691,15 @@ mod tests {
             .and_then(|value| value.pointer("/settlement_snapshot/pricing_snapshot"))
             .expect("settlement pricing snapshot should exist");
         assert_eq!(pricing_snapshot["requested_processing_tier"], "priority");
-        assert!(pricing_snapshot["actual_processing_tier"].is_null());
-        assert_eq!(pricing_snapshot["billing_processing_tier"], "priority");
-        assert_eq!(
-            pricing_snapshot["tiered_pricing_source"],
-            "provider_override"
-        );
-        assert_eq!(
-            pricing_snapshot["processing_tier_price_multiplier"],
-            Value::Null
-        );
+        assert_eq!(pricing_snapshot["actual_processing_tier"], "flex");
+        assert_eq!(pricing_snapshot["billing_processing_tier"], "flex");
+        assert_eq!(pricing_snapshot["tiered_pricing_source"], "global_default");
+        assert_eq!(pricing_snapshot["processing_tier_price_multiplier"], 0.5);
         assert_eq!(
             pricing_snapshot["tiered_pricing"]["tiers"][0]["input_price_per_1m"],
-            10.0
+            2.5
         );
-        // The response fact remains available for audit, but does not influence settlement.
+        assert_eq!(pricing_snapshot["base_tiers"][0]["input_price_per_1m"], 5.0);
         assert_eq!(
             event
                 .data
@@ -1605,12 +1714,12 @@ mod tests {
                 .request_metadata
                 .as_ref()
                 .and_then(|value| { value.pointer("/billing_dimensions/actual_processing_tier") }),
-            Some(&Value::Null)
+            Some(&json!("flex"))
         );
     }
 
     #[tokio::test]
-    async fn requested_processing_catalog_controls_image_price_with_independent_fixed_price() {
+    async fn actual_processing_catalog_controls_image_price_with_independent_fixed_price() {
         let lookup = TestLookup {
             name_context: Some(
                 StoredBillingModelContext::new(
@@ -1668,27 +1777,27 @@ mod tests {
             .await
             .expect("billing should succeed");
 
-        assert_eq!(event.data.total_cost_usd, Some(0.84));
-        assert_eq!(event.data.actual_total_cost_usd, Some(0.84));
+        assert_eq!(event.data.total_cost_usd, Some(0.44));
+        assert_eq!(event.data.actual_total_cost_usd, Some(0.44));
         let metadata = event.data.request_metadata.as_ref().expect("metadata");
         let pricing = metadata
             .pointer("/settlement_snapshot/pricing_snapshot")
             .expect("pricing snapshot");
-        assert_eq!(pricing["billing_processing_tier"], "priority");
-        assert_eq!(pricing["tiered_pricing_source"], "provider_override");
+        assert_eq!(pricing["billing_processing_tier"], "flex");
+        assert_eq!(pricing["tiered_pricing_source"], "global_default");
         assert_eq!(pricing["price_per_request_source"], "provider_override");
-        assert_eq!(pricing["pricing_source"], "provider_override");
+        assert_eq!(pricing["pricing_source"], "mixed");
         assert_eq!(
             metadata
                 .pointer("/billing_snapshot/resolved_variables/image_output_price_per_image")
                 .and_then(Value::as_f64),
-            Some(0.4)
+            Some(0.2)
         );
         assert_eq!(
             metadata
                 .pointer("/billing_snapshot/cost_breakdown/image_output_cost")
                 .and_then(Value::as_f64),
-            Some(0.8)
+            Some(0.4)
         );
         assert_eq!(
             metadata

@@ -17,11 +17,32 @@ fn parse_api_family(api_format: Option<&str>) -> ApiFamily {
         .trim()
         .to_ascii_lowercase();
     match family.as_str() {
-        "openai" => ApiFamily::OpenAi,
-        "claude" | "anthropic" => ApiFamily::Claude,
-        "gemini" | "google" => ApiFamily::Gemini,
+        "openai"
+        | "openai_search"
+        | "openai_realtime"
+        | "/v1/chat/completions"
+        | "/v1/responses"
+        | "/v1/responses/compact"
+        | "/v1/embeddings"
+        | "/v1/realtime"
+        | "/v1/rerank"
+        | "/v1/alpha/search" => ApiFamily::OpenAi,
+        "claude" | "anthropic" | "/v1/messages" => ApiFamily::Claude,
+        "gemini"
+        | "google"
+        | "gemini_interactions"
+        | "/v1/interactions"
+        | "/v1beta/interactions" => ApiFamily::Gemini,
         _ => ApiFamily::Unknown,
     }
+}
+
+pub(crate) fn is_openai(format: Option<&str>) -> bool {
+    parse_api_family(format) == ApiFamily::OpenAi
+}
+
+pub(crate) fn uses_separate_cache_counts(format: Option<&str>) -> bool {
+    parse_api_family(format) == ApiFamily::Claude
 }
 
 pub fn normalize_input_tokens_for_billing(

@@ -252,6 +252,57 @@ pub fn normalize_task_type(task_type: &str) -> &str {
     }
 }
 
+pub(crate) fn inherit_hourly_cache_prices(config: &mut Value, claude_cache: bool) {
+    let Some(tiers) = config.get_mut("tiers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let Some(first) = tiers.first() else { return };
+    let input = tier_value(first, "input_price_per_1m", 0.0);
+    let configured_hourly = first
+        .get("cache_ttl_pricing")
+        .and_then(Value::as_array)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry["ttl_minutes"].as_f64() == Some(60.0))
+        })
+        .and_then(|entry| entry["cache_creation_price_per_1m"].as_f64());
+    let ratio = match configured_hourly {
+        Some(price) if input > 0.0 => price / input,
+        None if claude_cache
+            && tier_value_with_fallback(first, "cache_creation_price_per_1m", 1.25) > 0.0 =>
+        {
+            2.0
+        }
+        _ => return,
+    };
+    for tier in tiers {
+        let Some(price) = tier["input_price_per_1m"]
+            .as_f64()
+            .map(|value| value * ratio)
+            .filter(|value| value.is_finite())
+        else {
+            continue;
+        };
+        if tier["cache_ttl_pricing"].is_null() {
+            tier["cache_ttl_pricing"] = json!([]);
+        }
+        let Some(entries) = tier["cache_ttl_pricing"].as_array_mut() else {
+            continue;
+        };
+        if let Some(entry) = entries
+            .iter_mut()
+            .find(|entry| entry["ttl_minutes"].as_f64() == Some(60.0))
+        {
+            if entry["cache_creation_price_per_1m"].is_null() {
+                entry["cache_creation_price_per_1m"] = json!(price);
+            }
+        } else {
+            entries.push(json!({"ttl_minutes": 60, "cache_creation_price_per_1m": price}));
+        }
+    }
+}
+
 fn tier_value(tier: &Value, key: &str, default: f64) -> f64 {
     tier.get(key).and_then(Value::as_f64).unwrap_or(default)
 }

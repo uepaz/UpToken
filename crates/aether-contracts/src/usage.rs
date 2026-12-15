@@ -97,15 +97,32 @@ impl StandardizedUsage {
     }
 
     pub fn normalize_cache_creation_breakdown(mut self) -> Self {
-        if self.cache_creation_tokens <= 0 {
-            let derived = self
-                .cache_creation_ephemeral_5m_tokens
-                .saturating_add(self.cache_creation_ephemeral_1h_tokens);
-            if derived > 0 {
-                self.cache_creation_tokens = derived;
-            }
-        }
+        let (total, short, hourly) = Self::cache_creation_counts(
+            self.cache_creation_tokens,
+            self.cache_creation_ephemeral_5m_tokens,
+            self.cache_creation_ephemeral_1h_tokens,
+        );
+        self.cache_creation_tokens = total;
+        self.cache_creation_ephemeral_5m_tokens = short;
+        self.cache_creation_ephemeral_1h_tokens = hourly;
         self
+    }
+
+    /// The aggregate bounds the breakdown. Round once and assign the remainder to 1h.
+    pub fn cache_creation_counts(total: i64, short: i64, hourly: i64) -> (i64, i64, i64) {
+        let short = short.max(0);
+        let hourly = hourly.max(0);
+        let sum = i128::from(short) + i128::from(hourly);
+        let total = if total > 0 {
+            total
+        } else {
+            short.saturating_add(hourly)
+        };
+        if sum <= i128::from(total) {
+            return (total, short, hourly);
+        }
+        let scaled = ((i128::from(short) * i128::from(total) + sum / 2) / sum) as i64;
+        (total, scaled, total - scaled)
     }
 
     pub fn signal_score(&self) -> usize {

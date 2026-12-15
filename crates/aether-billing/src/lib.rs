@@ -23,9 +23,9 @@ pub use precision::{
     BILLING_STORAGE_PRECISION,
 };
 pub use pricing::{
-    BillingAuthorizationEstimateInput, BillingComputation, BillingModelPricingSnapshot,
-    BillingPricingConfigurationError, BillingPricingResolution, BillingPricingSource,
-    BillingUsageInput,
+    effective_tiered_pricing, BillingAuthorizationEstimateInput, BillingComputation,
+    BillingModelPricingSnapshot, BillingPricingConfigurationError, BillingPricingResolution,
+    BillingPricingSource, BillingUsageInput,
 };
 pub use schema::{
     BillingSnapshot, BillingSnapshotStatus, CostResult, BILLING_SNAPSHOT_SCHEMA_VERSION,

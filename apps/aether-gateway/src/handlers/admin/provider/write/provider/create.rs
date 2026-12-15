@@ -184,6 +184,7 @@ pub(crate) async fn build_admin_create_provider_record(
     if let Some(enabled) = payload.responses_websocket_enabled {
         set_responses_websocket_enabled(&mut config_map, enabled)?;
     }
+    super::validate_fast_downgrade_policy(&config_map)?;
     validate_responses_websocket_config(&config_map)?;
     let config = (!config_map.is_empty()).then_some(serde_json::Value::Object(config_map));
     crate::provider_transport::validate_anthropic_compatibility_profile_config(config.as_ref())

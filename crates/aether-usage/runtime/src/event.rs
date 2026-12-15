@@ -31,6 +31,14 @@ pub enum UsageEventType {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct UsageEventData {
+    /// Internal admission facts travel with terminal events, never with public request metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_pricing:
+        Option<Box<aether_data_contracts::repository::billing::StoredBillingModelContext>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet_hold: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,6 +254,9 @@ impl Clone for UsageEventData {
             .clone_for_bodies(|| self.capture_heap_estimate());
         // Enumerate every field so additions require an explicit ownership decision.
         let mut cloned = Self {
+            admission_pricing: self.admission_pricing.clone(),
+            pricing_at_ms: self.pricing_at_ms,
+            wallet_hold: self.wallet_hold.clone(),
             user_id: self.user_id.clone(),
             api_key_id: self.api_key_id.clone(),
             username: self.username.clone(),

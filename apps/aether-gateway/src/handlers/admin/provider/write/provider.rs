@@ -87,3 +87,14 @@ mod tests {
         .is_err());
     }
 }
+
+fn validate_fast_downgrade_policy(
+    config: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    if let Some(value) = config.get("fast_downgrade_policy") {
+        if !matches!(value.as_str(), Some("auto" | "trust" | "ignore_default")) {
+            return Err("Fast 降级策略必须为 auto、trust 或 ignore_default".into());
+        }
+    }
+    Ok(())
+}
