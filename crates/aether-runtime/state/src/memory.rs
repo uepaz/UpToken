@@ -50,13 +50,15 @@ impl MemoryKvEntry {
     }
 }
 
+type WalletHolds = HashMap<String, (u64, Instant)>;
+
 #[derive(Debug, Default)]
 pub(crate) struct MemoryRuntimeBackend {
     config: MemoryRuntimeStateConfig,
     kv: Mutex<HashMap<String, MemoryKvEntry>>,
     counters: MemoryRateLimitCounters,
     usage_limits: Mutex<MemoryUsageLimitState>,
-    wallet_holds: Mutex<HashMap<String, HashMap<String, (u64, Instant)>>>,
+    wallet_holds: Mutex<HashMap<String, WalletHolds>>,
     sets: Mutex<HashMap<String, MemorySetEntry>>,
     scores: Mutex<HashMap<String, MemoryScoreEntry>>,
     queues: Mutex<HashMap<String, MemoryQueueStream>>,
