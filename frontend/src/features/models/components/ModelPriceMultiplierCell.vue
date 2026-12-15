@@ -409,6 +409,10 @@ const triggerTooltip = computed(() => {
   for (const key of FAST_PRICING_KEYS) {
     const multiplier = fastPriceMultiplier(props.model.default_tiered_pricing, key)
     if (multiplier === undefined) continue
+    if (key === 'ultrafast') {
+      lines.push(`OpenAI Ultrafast × ${multiplier}`)
+      continue
+    }
     lines.push(t('models.multiplier.fastRate', {
       provider: key === 'fast' ? 'Claude' : 'OpenAI',
       multiplier,

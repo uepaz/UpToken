@@ -189,6 +189,7 @@
             v-model="tieredPricing"
             class="mt-3"
             :auto-fill-missing-cache-prices="autoFillMissingCachePrices"
+            :show-cache1h="/claude/i.test(pricingModelName) || tieredPricingHasCacheTtl(tieredPricing, 60)"
             :show-token-pricing="billingMode === 'token'"
             :show-image-pricing="isImageGenerationEnabled"
             :show-image-editor="billingMode === 'image'"
@@ -378,7 +379,7 @@ import {
   type GlobalModelResponse,
 } from '@/api/global-models'
 import TieredPricingEditor from '@/features/models/components/TieredPricingEditor.vue'
-import { tieredPricingHasImageOutputPricing } from '@/features/models/utils/tiered-pricing'
+import { tieredPricingHasCacheTtl, tieredPricingHasImageOutputPricing } from '@/features/models/utils/tiered-pricing'
 import type {
   Model,
   ProviderTieredPricingConfig,
@@ -458,6 +459,9 @@ const tieredPricing = ref<TieredPricingConfig | null>(null)
 const tieredPricingModified = ref(false)
 // 保存原始配置用于比较
 const originalTieredPricing = ref<string>('')
+const pricingModelName = computed(() => (
+  selectedGlobalModel.value?.name || form.value.manual_global_model_name || form.value.provider_model_name
+))
 const originalEditorTieredPricing = ref<TieredPricingConfig | null>(null)
 const originalProviderTieredPricing = ref<ProviderTieredPricingConfig | null>(null)
 const pricePerRequestModified = ref(false)

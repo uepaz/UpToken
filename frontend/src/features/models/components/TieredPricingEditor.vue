@@ -143,8 +143,9 @@
                   <Input
                     v-model="customInputValue[index]"
                     type="number"
-                    min="1"
-                    class="h-7 w-20 text-sm"
+                    min="0.001"
+                    step="0.001"
+                    class="h-7 w-24 text-sm"
                     :aria-label="t('ui.valueTierValueCustomLimit1kTokens', { value: activeProcessingTierLabel, value2: index + 1 })"
                     placeholder="K"
                     @keyup.enter="confirmCustomInput(index)"
@@ -173,6 +174,10 @@
                 class="font-medium"
               >{{ t('ui.unlimited') }}</span>
             </div>
+            <span
+              v-if="index === localTiers.length - 1 && tier.up_to != null && ['fast', 'priority', 'ultrafast'].includes(activeProcessingTierKey ?? '')"
+              class="text-xs text-muted-foreground"
+            >{{ t('ui.fastFinalRate') }}</span>
             <div class="flex items-center gap-1">
               <Button
                 type="button"
@@ -570,7 +575,6 @@ import { useI18n } from '@/i18n'
 import { ref, computed, watch, reactive } from 'vue'
 import { Plus, Repeat2, Trash2, X } from 'lucide-vue-next'
 import { Button, Checkbox, Input, Label } from '@/components/ui'
-import { formatTokens } from '@/utils/format'
 import type {
   ImageOutputQualityPricing,
   PricingTier,
@@ -915,7 +919,7 @@ function initializeScopeCacheState(scope: string, tiers: PricingTier[]) {
     {
       creation: tier.cache_creation_price_per_1m != null,
       read: tier.cache_read_price_per_1m != null,
-      cache1h: tier.cache_ttl_pricing?.some(price => price.ttl_minutes === 60) ?? false,
+      cache1h: tier.cache_ttl_pricing?.some(price => price.ttl_minutes === 60 && typeof price.cache_creation_price_per_1m === 'number') ?? false,
     },
   ]))
   cachePriceModesByScope[scope] = Object.fromEntries(tiers.map((_, index) => [
@@ -1295,7 +1299,7 @@ function getTierStartLabel(index: number): string {
   if (index === 0) return '0'
   const prevTier = localTiers.value[index - 1]
   if (prevTier.up_to === null) return '0'
-  return formatTokens(prevTier.up_to)
+  return (prevTier.up_to + 1).toLocaleString()
 }
 
 // 获取可用的阈值选项
@@ -1325,14 +1329,22 @@ function getAvailableThresholds(index: number) {
 
   // 如果当前值是自定义的（不在预设中），添加到选项列表
   if (currentValue !== null && !THRESHOLD_OPTIONS.some(opt => opt.value === currentValue)) {
-    options.unshift({ value: currentValue, label: formatTokens(currentValue) })
+    options.unshift({ value: currentValue, label: currentValue.toLocaleString() })
   }
 
   return options
 }
 
+function hourlyCacheRatio(tiers: PricingTier[]): number | null {
+  const first = tiers[0]
+  const hourly = first?.cache_ttl_pricing?.find(entry => entry.ttl_minutes === 60)
+  if (!hourly || first.input_price_per_1m <= 0) return null
+  const ratio = hourly.cache_creation_price_per_1m / first.input_price_per_1m
+  return Number.isFinite(ratio) ? ratio : null
+}
+
 function getAutoCache1h(index: number): number {
-  return automaticCachePrice(localTiers.value[index], 2)
+  return automaticCachePrice(localTiers.value[index], hourlyCacheRatio(localTiers.value) ?? 2)
 }
 
 function getCache1hPlaceholder(index: number): string {
@@ -1345,7 +1357,7 @@ function getCache1hDisplay(index: number): string | number {
   // 只有手动设置过才显示值
   if (cacheManuallySet.value[index]?.cache1h) {
     const ttl1h = tier?.cache_ttl_pricing?.find(t => t.ttl_minutes === 60)
-    if (ttl1h) {
+    if (typeof ttl1h?.cache_creation_price_per_1m === 'number') {
       // 修复浮点数精度问题
       return parseFloat(ttl1h.cache_creation_price_per_1m.toFixed(4))
     }
@@ -1451,6 +1463,7 @@ function applyImagePricing(config: ImagePricingConfig, scope: string) {
 
 function buildTiersForScope(scope: string, includeAutomaticCache: boolean): PricingTier[] {
   const tiers = tiersForScope(scope)
+  const hourlyRatio = hourlyCacheRatio(tiers)
   const manualState = cacheManualStateByScope[scope] ?? {}
   return tiers.map((sourceTier, index) => {
     const tier = cloneJson(sourceTier)
@@ -1477,14 +1490,14 @@ function buildTiersForScope(scope: string, includeAutomaticCache: boolean): Pric
       delete tier.cache_read_price_per_1m
     }
 
-    if (props.showCache1h) {
+    if (props.showCache1h || (index > 0 && hourlyRatio !== null)) {
       if (state?.cache1h && sourceTier.cache_ttl_pricing?.length) {
         tier.cache_ttl_pricing = cloneJson(sourceTier.cache_ttl_pricing)
       } else if (includeAutomaticCache) {
         tier.cache_ttl_pricing = replaceCacheTtlPrice(
           sourceTier.cache_ttl_pricing,
           60,
-          automaticCachePrice(sourceTier, 2),
+          automaticCachePrice(sourceTier, hourlyRatio ?? 2),
         )
       } else {
         const remaining = replaceCacheTtlPrice(sourceTier.cache_ttl_pricing, 60, null)
@@ -1685,9 +1698,10 @@ function handleThresholdChange(index: number, value: number) {
 
 // 确认自定义输入
 function confirmCustomInput(index: number) {
-  const inputK = parseInt(customInputValue[index])
-  if (inputK > 0) {
-    localTiers.value[index].up_to = inputK * 1000
+  const inputK = Number(customInputValue[index])
+  const tokens = Math.round(inputK * 1000)
+  if (tokens > 0 && Number.isSafeInteger(tokens) && tokens / 1000 === inputK) {
+    localTiers.value[index].up_to = tokens
     syncToParent()
   }
   customInputMode[index] = false

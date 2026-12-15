@@ -247,7 +247,7 @@ describe('ModelManagement inline price multiplier', () => {
     )
     expect(trigger).not.toBeNull()
     expect(trigger?.textContent?.trim()).toBe('0.72x')
-    expect(trigger?.title).toContain('Claude Fast = 当前 Standard 首档价格 × 5')
+    expect(trigger?.title).toContain('Claude Fast = 对应 Standard 阶梯价格 × 5')
 
     trigger!.click()
     await settle()
@@ -297,7 +297,7 @@ describe('ModelManagement inline price multiplier', () => {
       '[data-testid="model-multiplier-trigger-desktop-model-opus"]',
     )
     expect(updatedTrigger?.textContent?.trim()).toBe('0.5x')
-    expect(updatedTrigger?.title).toContain('Claude Fast = 当前 Standard 首档价格 × 5')
+    expect(updatedTrigger?.title).toContain('Claude Fast = 对应 Standard 阶梯价格 × 5')
   })
 
   it('binds an alias model to an official model and immediately focuses the multiplier input', async () => {

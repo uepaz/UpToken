@@ -90,8 +90,8 @@ describe('ProcessingTierPricingSummary', () => {
       element.getAttribute('data-processing-tier')
     ))).toEqual(['priority', 'hyperlane'])
     expect(root.querySelectorAll('[data-testid="processing-token-tier-row"]')).toHaveLength(2)
-    expect(root.textContent).toContain('0 - 272K')
-    expect(root.textContent).toContain('> 272K')
+    expect(root.textContent).toContain('0 - 272,000')
+    expect(root.textContent).toContain('> 272,000')
     expect(root.textContent).toContain('$20.00')
   })
 

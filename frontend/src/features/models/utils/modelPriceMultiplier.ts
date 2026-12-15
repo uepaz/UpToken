@@ -203,6 +203,7 @@ export function scaleTieredPricingByMultiplier(
   basePricing: TieredPricingConfig,
   multiplier: number,
   currentPricing?: TieredPricingConfig | null,
+  previousPricing?: TieredPricingConfig | null,
 ): TieredPricingConfig {
   const normalizedMultiplier = normalizeMultiplierPrecision(multiplier)
   const cloned = cloneTieredPricingConfig(basePricing)
@@ -229,7 +230,13 @@ export function scaleTieredPricingByMultiplier(
     }
   }
 
-  return withCurrentFastMultipliers(scaled, currentPricing)
+  return withCurrentFastMultipliers(scaled, currentPricing, previousPricing ?? basePricing)
+}
+
+export function previousOfficialPricing(model: GlobalModelResponse): TieredPricingConfig | null {
+  const stored = getPricingMultiplierConfig(model.config)
+  if (!stored) return null
+  return scaleTieredPricingByMultiplier(stored.base_pricing, stored.multiplier ?? 1)
 }
 
 function priceMatchesWithinTolerance(expected: number, actual: number): boolean {
@@ -288,11 +295,11 @@ function collectAllPricePairs(
   const pairs = collectTierPricePairs(basePricing.tiers, currentPricing.tiers)
   if (!pairs) return null
 
-  const baseProc = withCurrentFastMultipliers(basePricing, currentPricing).processing_tiers ?? {}
+  const baseProc = basePricing.processing_tiers ?? {}
   const currentProc = currentPricing.processing_tiers ?? {}
   for (const [key, baseConfig] of Object.entries(baseProc)) {
     const currentConfig = currentProc[key]
-    if (!currentConfig) continue
+    if (!currentConfig || key === 'priority' || key === 'fast' || key === 'ultrafast') continue
     if (Array.isArray(baseConfig.tiers) && baseConfig.tiers.length > 0) {
       if (!Array.isArray(currentConfig.tiers)) return null
       const procPairs = collectTierPricePairs(baseConfig.tiers, currentConfig.tiers)

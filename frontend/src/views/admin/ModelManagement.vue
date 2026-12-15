@@ -548,6 +548,7 @@ import {
   buildMultiplierPricingSource,
   formatPriceMultiplier,
   inferUniformTieredPricingMultiplier,
+  previousOfficialPricing,
   scaleTieredPricingByMultiplier,
   withPricingMultiplierConfig,
 } from '@/features/models/utils/modelPriceMultiplier'
@@ -1215,6 +1216,7 @@ async function handleApplyModelMultiplier(payload: {
       basePricing,
       multiplier,
       model.default_tiered_pricing,
+      previousOfficialPricing(model),
     )
     let nextConfig: Record<string, unknown> = { ...(model.config ?? {}) }
     if (source) {

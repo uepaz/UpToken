@@ -389,6 +389,7 @@
                 v-model="tieredPricing"
                 class="mt-3"
                 :auto-fill-missing-cache-prices="autoFillMissingCachePrices"
+                :show-cache1h="/claude/i.test(form.name) || tieredPricingHasCacheTtl(tieredPricing, 60)"
                 :show-token-pricing="billingMode === 'token'"
                 :show-image-pricing="isImageGenerationEnabled"
                 :show-image-editor="billingMode === 'image'"
@@ -610,7 +611,7 @@ import {
   tieredPricingConfigsEqual,
   withCurrentFastMultipliers,
 } from './global-model-form-helpers'
-import { tieredPricingHasImageOutputPricing } from '../utils/tiered-pricing'
+import { tieredPricingHasCacheTtl, tieredPricingHasImageOutputPricing } from '../utils/tiered-pricing'
 import { useModelsDevPricingCatalog } from '../composables/useModelsDevPricingCatalog'
 import {
   matchesPricingSource,
@@ -622,6 +623,7 @@ import {
 import {
   buildMultiplierPricingSource,
   getPricingMultiplierConfig,
+  previousOfficialPricing,
   reconcilePricingMultiplierConfig,
   withPricingMultiplierConfig,
   withSyncedPricingSource,
@@ -1244,14 +1246,18 @@ async function applyOnlinePricingModel(onlineModel: ModelsDevModelItem) {
   }
 
   const officialPricing = onlineModel.tieredPricing
-  const pricing = withCurrentFastMultipliers(cloneTieredPricingConfig(officialPricing), tieredPricing.value)
+  const existingMultiplierConfig = getPricingMultiplierConfig(props.model.config)
+  const pricing = withCurrentFastMultipliers(
+    cloneTieredPricingConfig(officialPricing),
+    tieredPricing.value,
+    previousOfficialPricing(props.model),
+  )
   const pricingChanged = !tieredPricingConfigsEqual(
     props.model.default_tiered_pricing,
     pricing,
   )
   const pricingSource = buildMultiplierPricingSource(onlineModel, props.model.name)
   const sourceChanged = pricingSourceNeedsUpdate(props.model.config, pricingSource)
-  const existingMultiplierConfig = getPricingMultiplierConfig(props.model.config)
   const multiplierChanged = existingMultiplierConfig?.multiplier !== 1
     || !tieredPricingConfigsEqual(existingMultiplierConfig.base_pricing, officialPricing)
   let syncedModel: GlobalModelResponse

@@ -241,6 +241,7 @@ const { t } = useI18n()
 const KNOWN_PROCESSING_TIERS = [
   { key: 'priority', label: 'Fast（OpenAI）' },
   { key: 'fast', label: 'Fast（Claude）' },
+  { key: 'ultrafast', label: 'Ultrafast' },
   { key: 'flex', label: 'Flex' },
   { key: 'batch', label: 'Batch' },
 ] as const
@@ -374,8 +375,9 @@ function formatMultiplier(value: number): string {
 function formatTokenRange(tiers: PricingTier[], index: number): string {
   const lower = index === 0 ? 0 : toFiniteNumber(tiers[index - 1]?.up_to)
   const upper = tiers[index]?.up_to === null ? null : toFiniteNumber(tiers[index]?.up_to)
-  if (upper === null) return lower && lower > 0 ? `> ${formatTokens(lower)}` : '所有'
-  return `${formatTokens(lower ?? 0)} - ${formatTokens(upper)}`
+  if (upper === null) return index > 0 && lower != null ? `> ${lower.toLocaleString()}` : '所有'
+  const start = index > 0 && lower != null ? lower + 1 : 0
+  return `${start.toLocaleString()} - ${upper.toLocaleString()}`
 }
 
 function cacheCreationPriceForTtl(tier: PricingTier, ttlMinutes: number): number | null {

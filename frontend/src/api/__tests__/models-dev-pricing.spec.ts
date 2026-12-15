@@ -22,7 +22,7 @@ describe('buildModelsDevTieredPricing', () => {
     })).toEqual({
       tiers: [
         {
-          up_to: 271_999,
+          up_to: 272_000,
           input_price_per_1m: 5,
           output_price_per_1m: 30,
           cache_creation_price_per_1m: 6.25,
@@ -158,7 +158,7 @@ describe('resolveModelsDevTieredPricing', () => {
     })).toEqual({
       tiers: [
         {
-          up_to: 271_999,
+          up_to: 272_000,
           input_price_per_1m: 30,
           output_price_per_1m: 180,
         },
@@ -215,7 +215,7 @@ describe('resolveModelsDevTieredPricing', () => {
       input: 1,
       output: 2,
       tiers: [{ input: 3, output: 4, tier: { type: 'context', size: 272_000 } }],
-    })?.tiers.map(tier => tier.up_to)).toEqual([271_999, null])
+    })?.tiers.map(tier => tier.up_to)).toEqual([272_000, null])
   })
 
   it('does not synthesize pricing when the fetched cost is absent', () => {
@@ -238,7 +238,7 @@ describe('resolveModelsDevTieredPricing', () => {
       },
     })).toEqual({
       tiers: [
-        { up_to: 271_999, input_price_per_1m: 5, output_price_per_1m: 30 },
+        { up_to: 272_000, input_price_per_1m: 5, output_price_per_1m: 30 },
         { up_to: null, input_price_per_1m: 10, output_price_per_1m: 45 },
       ],
       processing_tiers: {
@@ -281,7 +281,7 @@ describe('resolveModelsDevTieredPricing', () => {
     })).toEqual({
       tiers: [
         {
-          up_to: 271_999,
+          up_to: 272_000,
           input_price_per_1m: 5,
           output_price_per_1m: 30,
           cache_creation_price_per_1m: 6.25,
@@ -301,7 +301,7 @@ describe('resolveModelsDevTieredPricing', () => {
     })
   })
 
-  it('fails closed when an experimental mode tries to supply context tiers', () => {
+  it('preserves a uniform multiplier across matching context tiers', () => {
     expect(resolveModelsDevTieredPricing('openai', 'gpt-5.6-sol', {
       input: 5,
       output: 30,
@@ -315,7 +315,45 @@ describe('resolveModelsDevTieredPricing', () => {
         },
         provider: { body: { service_tier: 'priority' } },
       },
-    })?.processing_tiers).toBeUndefined()
+    })?.processing_tiers).toEqual({ priority: { price_multiplier: 2 } })
+  })
+
+  it('keeps nonuniform Fast bands and recognizes a flat Flex ratio', () => {
+    const tier = { type: 'context', size: 272_000 }
+    const standard = { input: 5, output: 30, tiers: [{ input: 10, output: 45, tier }] }
+    const pricing = resolveModelsDevTieredPricing('openai', 'test', standard, {
+      fast: { cost: { input: 10, output: 60, tiers: [{ input: 30, output: 135, tier }] } },
+      flex: { cost: { input: 2.5, output: 15 } },
+    })
+    expect(pricing?.processing_tiers?.priority.tiers).toEqual([
+      { up_to: 272_000, input_price_per_1m: 10, output_price_per_1m: 60 },
+      { up_to: null, input_price_per_1m: 30, output_price_per_1m: 135 },
+    ])
+    expect(pricing?.processing_tiers?.flex).toEqual({ price_multiplier: 0.5 })
+  })
+
+  it('retains missing cache premiums and Ultrafast when only base rates are quoted', () => {
+    const pricing = resolveModelsDevTieredPricing('openai', 'test', {
+      input: 5, output: 30, cache_read: 0.5,
+      tiers: [{ input: 10, output: 45, cache_read: 1, tier: { type: 'context', size: 272_000 } }],
+    }, { fast: { cost: { input: 10, output: 60 } }, ultrafast: { cost: { input: 30, output: 180 } } })
+    expect(pricing?.processing_tiers).toEqual({ priority: { price_multiplier: 2 }, ultrafast: { price_multiplier: 6 } })
+  })
+
+  it('keeps the supplied cache rates even when Standard omits them', () => {
+    const pricing = resolveModelsDevTieredPricing('anthropic', 'claude', {
+      input: 3, output: 15, tiers: [{ input: 6, output: 24, when: { context: { gt: 200000 } } }],
+    }, { fast: { cost: { input: 6, output: 30, cache_write: 8, cache_write_1h: 12, cache_read: 0.6 } } })
+    expect(pricing?.processing_tiers?.fast.tiers?.[1]).toMatchObject({
+      cache_creation_price_per_1m: 16, cache_read_price_per_1m: 1.2,
+      cache_ttl_pricing: [{ ttl_minutes: 60, cache_creation_price_per_1m: 24 }],
+    })
+  })
+
+  it('declines an ambiguous zero-base quote and respects provider boundaries', () => {
+    const cost = { input: 0, output: 3, tiers: [{ input: 2, output: 5, tier: { type: 'context', size: 272000 } }] }
+    expect(resolveModelsDevTieredPricing('other', 'm', cost)?.tiers[0].up_to).toBe(271999)
+    expect(resolveModelsDevTieredPricing('other', 'm', cost, { fast: { cost: { input: 3, output: 6 } } })).toBeNull()
   })
 
   it('uses a multiplier only when every fast price has the same ratio', () => {
@@ -346,7 +384,7 @@ describe('resolveModelsDevTieredPricing', () => {
     })
   })
 
-  it('keeps a non-uniform Fast cost as one explicit unbounded band', () => {
+  it('expands independent input and output ratios across all bands', () => {
     expect(resolveModelsDevTieredPricing('openai', 'future-model', {
       input: 5,
       output: 30,
@@ -362,7 +400,10 @@ describe('resolveModelsDevTieredPricing', () => {
       },
     })?.processing_tiers).toEqual({
       priority: {
-        tiers: [{ up_to: null, input_price_per_1m: 10, output_price_per_1m: 75 }],
+        tiers: [
+          { up_to: 272_000, input_price_per_1m: 10, output_price_per_1m: 75 },
+          { up_to: null, input_price_per_1m: 20, output_price_per_1m: 112.5 },
+        ],
       },
     })
   })

@@ -225,7 +225,7 @@ import {
 } from '@/api/global-models'
 import type { ModelsDevModelItem } from '@/api/models-dev'
 import { useModelsDevPricingCatalog } from '../composables/useModelsDevPricingCatalog'
-import { buildMultiplierPricingSource, withSyncedPricingSource } from '../utils/modelPriceMultiplier'
+import { buildMultiplierPricingSource, previousOfficialPricing, withSyncedPricingSource } from '../utils/modelPriceMultiplier'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { useI18n } from '@/i18n'
@@ -424,6 +424,7 @@ const batchPriceSyncPlan = computed(() => (
     batchManageModels.value,
     batchManageOnlineModels.value,
     batchPricingSources.value,
+    previousOfficialPricing,
   )
 ))
 
@@ -457,6 +458,7 @@ const selectedBatchPriceSyncPlan = computed(() => (
     selectedBatchManageModels.value,
     batchManageOnlineModels.value,
     batchPricingSources.value,
+    previousOfficialPricing,
   )
 ))
 
@@ -657,6 +659,7 @@ async function confirmBatchSyncPrices() {
         const pricing = withCurrentFastMultipliers(
           cloneTieredPricingConfig(onlinePricing),
           entry.model.default_tiered_pricing,
+          previousOfficialPricing(entry.model),
         )
         const source = buildMultiplierPricingSource(entry.onlineModel, entry.model.name)
         const nextConfig = withSyncedPricingSource(entry.model.config, source, onlinePricing)

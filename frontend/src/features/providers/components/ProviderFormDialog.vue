@@ -149,8 +149,8 @@
               <span class="text-xs text-muted-foreground">{{ t('ui.seconds') }}</span>
             </Label>
             <Input
-              :model-value="form.stream_first_byte_timeout ?? ''"
               id="stream-first-byte-timeout"
+              :model-value="form.stream_first_byte_timeout ?? ''"
               type="number"
               min="0"
               max="300"

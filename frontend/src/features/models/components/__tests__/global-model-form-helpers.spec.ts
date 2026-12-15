@@ -9,6 +9,7 @@ import {
   cloneTieredPricingConfig,
   findGlobalModelByName,
   tieredPricingConfigsEqual,
+  withCurrentFastMultipliers,
 } from '../global-model-form-helpers'
 import type { TieredPricingConfig } from '@/api/endpoints/types'
 
@@ -98,6 +99,14 @@ describe('global model form pricing presets', () => {
 
     expect(findGlobalModelByName([existingModel], 'claude-sonnet-5')).toBe(existingModel)
     expect(findGlobalModelByName([existingModel], 'claude-opus-5')).toBeUndefined()
+  })
+
+  it('retains a manual Fast table and refreshes an unchanged official table', () => {
+    const prior = { ...embeddingPricing, processing_tiers: { priority: embeddingPricing } }
+    const next = { ...embeddingPricing, processing_tiers: { priority: { price_multiplier: 2 } } }
+    expect(withCurrentFastMultipliers(next, prior)).toEqual(prior)
+    expect(withCurrentFastMultipliers(next, prior, prior)).toEqual(next)
+    expect(withCurrentFastMultipliers(next, prior, next)).toEqual(prior)
   })
 
   it('compares pricing independently of object key order', () => {

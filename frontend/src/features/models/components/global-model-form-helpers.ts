@@ -4,7 +4,7 @@ import type { ModelsDevModelItem } from '@/api/models-dev'
 import { onlinePricingKey, pricingSourceKey, type ModelsDevPricingSource } from '../composables/useModelsDevPricingSources'
 import { processingTierHasExplicitPricingData } from '../utils/tiered-pricing-editor'
 
-export const FAST_PRICING_KEYS = ['fast', 'priority'] as const
+export const FAST_PRICING_KEYS = ['fast', 'priority', 'ultrafast'] as const
 
 export function fastPriceMultiplier(
   pricing: TieredPricingConfig | null | undefined,
@@ -18,20 +18,24 @@ export function fastPriceMultiplier(
     : undefined
 }
 
-// Settlement applies these ratios to the effective Standard first band. Keep the
-// saved overlay separate from the official snapshot, including a deliberate 0x.
+// Keep manual Fast prices. Matching the prior official snapshot permits a normal refresh.
 export function withCurrentFastMultipliers(
   pricing: TieredPricingConfig,
   current: TieredPricingConfig | null | undefined,
+  previousOfficial?: TieredPricingConfig | null,
 ): TieredPricingConfig {
   let result = pricing
   for (const key of FAST_PRICING_KEYS) {
-    if (fastPriceMultiplier(current, key) === undefined) continue
+    const existing = current?.processing_tiers?.[key]
+    if (!existing) continue
+    const prior = previousOfficial?.processing_tiers?.[key]
+    if (prior && JSON.stringify(normalizeJsonValue(existing)) === JSON.stringify(normalizeJsonValue(prior))) continue
+    if (!processingTierHasExplicitPricingData(existing) && fastPriceMultiplier(current, key) === undefined) continue
     result = {
       ...result,
       processing_tiers: {
         ...result.processing_tiers,
-        [key]: { ...current?.processing_tiers?.[key] },
+        [key]: JSON.parse(JSON.stringify(existing)),
       },
     }
   }
@@ -115,6 +119,7 @@ export function buildGlobalModelPriceSyncPlan(
   models: GlobalModelResponse[],
   onlineModels: ModelsDevModelItem[],
   pricingSources?: ReadonlyMap<string, ModelsDevPricingSource>,
+  previousPricing?: (model: GlobalModelResponse) => TieredPricingConfig | null,
 ): GlobalModelPriceSyncPlan {
   const onlineModelsByName = new Map<string, ModelsDevModelItem>()
   const onlineModelsBySource = new Map<string, ModelsDevModelItem>()
@@ -145,7 +150,7 @@ export function buildGlobalModelPriceSyncPlan(
       plan.unavailable.push(model)
     } else if (tieredPricingConfigsEqual(
       model.default_tiered_pricing,
-      withCurrentFastMultipliers(onlineModel.tieredPricing, model.default_tiered_pricing),
+      withCurrentFastMultipliers(onlineModel.tieredPricing, model.default_tiered_pricing, previousPricing?.(model)),
     )) {
       plan.unchanged.push({ model, onlineModel })
     } else {

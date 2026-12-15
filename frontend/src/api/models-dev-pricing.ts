@@ -6,6 +6,7 @@ export interface ModelsDevTokenCost {
   reasoning?: number
   cache_read?: number
   cache_write?: number
+  cache_write_1h?: number
   input_audio?: number
   output_audio?: number
 }
@@ -31,10 +32,7 @@ const TOKEN_PRICE_FIELDS = [
   'cache_creation_price_per_1m',
   'cache_read_price_per_1m',
 ] as const
-const PROCESSING_MODE_FALLBACK_KEYS = new Set(['fast', 'priority', 'flex', 'batch'])
-// Models.dev experimental Fast/priority prices are flat even when Standard has
-// context bands. Their multiplier is relative to the first Standard band only.
-const FLAT_MULTIPLIER_PROCESSING_TIERS = new Set(['fast', 'priority'])
+const PROCESSING_MODE_FALLBACK_KEYS = new Set(['fast', 'priority', 'ultrafast', 'flex', 'batch'])
 const DEFAULT_PROCESSING_TIER_MULTIPLIER = 1
 
 type ParsedTokenPrices = Pick<
@@ -43,6 +41,7 @@ type ParsedTokenPrices = Pick<
   | 'output_price_per_1m'
   | 'cache_creation_price_per_1m'
   | 'cache_read_price_per_1m'
+  | 'cache_ttl_pricing'
 >
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -104,24 +103,28 @@ function parseTokenPrices(value: unknown): ParsedTokenPrices | null {
     if (!isPrice(cacheRead)) return null
     prices.cache_read_price_per_1m = cacheRead
   }
+  if (value.cache_write_1h !== undefined) {
+    if (!isPrice(value.cache_write_1h)) return null
+    prices.cache_ttl_pricing = [{ ttl_minutes: 60, cache_creation_price_per_1m: value.cache_write_1h }]
+  }
   return prices
 }
 
-function parseContextTier(value: unknown): { size: number; prices: ParsedTokenPrices } | null {
-  if (!isRecord(value) || !isRecord(value.tier)) return null
-  if (
-    value.tier.type !== 'context'
-    || typeof value.tier.size !== 'number'
-    || !Number.isSafeInteger(value.tier.size)
-    || value.tier.size < 0
-  ) {
-    return null
-  }
+function parseContextTier(value: unknown, providerId: string): { size: number; prices: ParsedTokenPrices } | null {
+  if (!isRecord(value)) return null
+  const context = isRecord(value.when) && isRecord(value.when.context) ? value.when.context : null
+  const tier = isRecord(value.tier) && value.tier.type === 'context' ? value.tier : null
+  if (context && context.gt !== undefined && context.gte !== undefined) return null
+  const boundary = context ? context.gt ?? context.gte : tier?.size
+  if (typeof boundary !== 'number' || !Number.isSafeInteger(boundary) || boundary < 0) return null
+  // V1 collapses gt and gte into size. The 272K OpenAI threshold is strictly greater.
+  const exclusive = context ? context.gt !== undefined : providerId === 'openai' && boundary === 272_000
+  const size = exclusive ? boundary + 1 : boundary
   const prices = parseTokenPrices(value)
-  return prices ? { size: value.tier.size, prices } : null
+  return prices && Number.isSafeInteger(size) ? { size, prices } : null
 }
 
-export function buildModelsDevTieredPricing(cost: unknown): TieredPricingConfig | null {
+export function buildModelsDevTieredPricing(cost: unknown, providerId = 'openai'): TieredPricingConfig | null {
   if (getModelsDevUnsupportedPricingFields(cost).length > 0) return null
   const basePrices = parseTokenPrices(cost)
   if (!basePrices || !isRecord(cost)) return null
@@ -129,8 +132,8 @@ export function buildModelsDevTieredPricing(cost: unknown): TieredPricingConfig 
   const rawTiers = cost.tiers
   if (rawTiers !== undefined && !Array.isArray(rawTiers)) return null
   // The compatibility copy omits the exact starting boundary; importing it alone could underbill.
-  if (rawTiers === undefined && cost.context_over_200k !== undefined) return null
-  const contextTiers = (Array.isArray(rawTiers) ? rawTiers : []).map(parseContextTier)
+  if ((!Array.isArray(rawTiers) || rawTiers.length === 0) && cost.context_over_200k !== undefined) return null
+  const contextTiers = (Array.isArray(rawTiers) ? rawTiers : []).map(tier => parseContextTier(tier, providerId))
   if (contextTiers.some(tier => tier === null)) return null
 
   const sortedTiers = contextTiers
@@ -155,6 +158,64 @@ export function buildModelsDevTieredPricing(cost: unknown): TieredPricingConfig 
   return { tiers }
 }
 
+function hourlyRate(tier: PricingTier) {
+  return tier.cache_ttl_pricing?.find(rate => rate.ttl_minutes === 60)?.cache_creation_price_per_1m
+}
+
+// Preserve each field's own context premium. An omitted cache quote follows the input ratio.
+function expandBaseRates(standard: PricingTier[], quote: PricingTier): PricingTier[] | null {
+  const first = standard[0]
+  const ratios = new Map<string, number>()
+  for (const field of TOKEN_PRICE_FIELDS) {
+    const base = first[field]
+    const price = quote[field]
+    if (price == null) continue
+    if (base == null && field.startsWith('cache_')) continue
+    if (base == null || base === 0) {
+      if (price !== 0 || standard.some(band => (band[field] ?? 0) > 0)) return null
+      continue
+    }
+    ratios.set(field, price / base)
+  }
+  const inputRatio = ratios.get('input_price_per_1m') ?? 1
+  const writeRatio = ratios.get('cache_creation_price_per_1m') ?? inputRatio
+  const baseHour = hourlyRate(first)
+  const quotedHour = hourlyRate(quote)
+  const tiers: PricingTier[] = []
+  for (const band of standard) {
+    const scaled = { ...band }
+    for (const field of TOKEN_PRICE_FIELDS) {
+      const value = band[field]
+      const quoted = quote[field]
+      // Cache rates without a Standard counterpart follow the input context premium.
+      if (quoted != null && (first[field] == null || value == null)) {
+        if (first.input_price_per_1m === 0) return null
+        const price = quoted * band.input_price_per_1m / first.input_price_per_1m
+        if (!isPrice(price)) return null
+        scaled[field] = price
+        continue
+      }
+      if (value == null) continue
+      const price = value * (ratios.get(field) ?? inputRatio)
+      if (!isPrice(price)) return null
+      scaled[field] = price
+    }
+    const hour = hourlyRate(band)
+    if (hour != null || quotedHour != null) {
+      let price = (hour ?? 0) * writeRatio
+      if (quotedHour != null) {
+        if (hour != null && baseHour) price = hour * quotedHour / baseHour
+        else if (first.input_price_per_1m > 0) price = quotedHour * band.input_price_per_1m / first.input_price_per_1m
+        else return null
+      }
+      if (!isPrice(price)) return null
+      scaled.cache_ttl_pricing = [{ ttl_minutes: 60, cache_creation_price_per_1m: price }]
+    }
+    tiers.push(scaled)
+  }
+  return tiers
+}
+
 function uniformPriceMultiplier(
   standard: TieredPricingConfig,
   processing: TieredPricingConfig,
@@ -165,10 +226,9 @@ function uniformPriceMultiplier(
   for (const [index, standardTier] of standard.tiers.entries()) {
     const processingTier = processing.tiers[index]
     if (standardTier.up_to !== processingTier?.up_to) return null
-
-    for (const field of TOKEN_PRICE_FIELDS) {
-      const standardPrice = standardTier[field]
-      const processingPrice = processingTier[field]
+    const pairs = TOKEN_PRICE_FIELDS.map(field => [standardTier[field], processingTier[field]])
+    pairs.push([hourlyRate(standardTier), hourlyRate(processingTier)])
+    for (const [standardPrice, processingPrice] of pairs) {
       if (standardPrice === undefined || processingPrice === undefined) {
         if (standardPrice !== processingPrice) return null
         continue
@@ -189,34 +249,14 @@ function uniformPriceMultiplier(
   return candidate === 0 ? DEFAULT_PROCESSING_TIER_MULTIPLIER : candidate
 }
 
-function collapseToFirstPricingTier(pricing: TieredPricingConfig): TieredPricingConfig {
-  const firstTier = pricing.tiers[0]
-  if (!firstTier) return pricing
-  return {
-    ...pricing,
-    tiers: [{ ...firstTier, up_to: null }],
-  }
-}
-
-/**
- * Experimental mode costs use models.dev's flat `Cost` shape. Rejecting a
- * context-tier extension here keeps a future/invalid upstream shape from being
- * silently interpreted as a different billing contract.
- */
-function buildExperimentalModePricing(cost: unknown): TieredPricingConfig | null {
-  if (!isRecord(cost)) return null
-  if (cost.tiers !== undefined || cost.context_over_200k !== undefined) return null
-  return buildModelsDevTieredPricing(cost)
-}
-
 export function resolveModelsDevTieredPricing(
-  _providerId: string,
+  providerId: string,
   _modelId: string,
   cost: unknown,
   experimentalModes?: unknown,
 ): TieredPricingConfig | null {
   // Provider/model identities must never inject local prices over the fetched catalog.
-  const standard = buildModelsDevTieredPricing(cost)
+  const standard = buildModelsDevTieredPricing(cost, providerId)
   if (!standard || !isRecord(experimentalModes)) return standard
 
   const processingTierEntries: Array<[string, NonNullable<TieredPricingConfig['processing_tiers']>[string]]> = []
@@ -238,7 +278,8 @@ export function resolveModelsDevTieredPricing(
     const normalizedModeKey = modeKey.trim().toLowerCase()
     const rawProcessingTier = mappedProcessingTier
       ?? (PROCESSING_MODE_FALLBACK_KEYS.has(normalizedModeKey) ? normalizedModeKey : '')
-    const processingTier = rawProcessingTier.trim().toLowerCase()
+    const mode = rawProcessingTier.trim().toLowerCase()
+    const processingTier = mode === 'fast' && providerId === 'openai' && body?.speed === undefined ? 'priority' : mode
     if (
       !processingTier
       || processingTier.length > 64
@@ -248,13 +289,14 @@ export function resolveModelsDevTieredPricing(
       continue
     }
 
-    const modePricing = buildExperimentalModePricing(rawMode.cost)
+    let modePricing = buildModelsDevTieredPricing(rawMode.cost, providerId)
     if (!modePricing) continue
-
-    const multiplierBase = FLAT_MULTIPLIER_PROCESSING_TIERS.has(processingTier)
-      ? collapseToFirstPricingTier(standard)
-      : standard
-    const multiplier = uniformPriceMultiplier(multiplierBase, modePricing)
+    if (modePricing.tiers.length === 1 && standard.tiers.length > 1 && PROCESSING_MODE_FALLBACK_KEYS.has(processingTier)) {
+      const expanded = expandBaseRates(standard.tiers, modePricing.tiers[0])
+      if (!expanded) return null
+      modePricing = { tiers: expanded }
+    }
+    const multiplier = uniformPriceMultiplier(standard, modePricing)
     seenProcessingTiers.add(processingTier)
     processingTierEntries.push([processingTier, multiplier === null
       ? { tiers: modePricing.tiers }

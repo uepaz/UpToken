@@ -430,7 +430,8 @@ describe('TieredPricingEditor processing tiers', () => {
     } as TieredPricingConfig
     const { root, onUpdate } = mountEditor(pricing)
 
-    expect(root.querySelectorAll('[data-processing-tier]')).toHaveLength(6)
+    expect(root.querySelectorAll('[data-processing-tier]')).toHaveLength(7)
+    expect(root.textContent).toContain('Ultrafast')
     expect(root.textContent).toContain('Standard')
     expect(root.textContent).toContain('Fast（OpenAI）')
     expect(root.textContent).toContain('Fast（Claude）')
