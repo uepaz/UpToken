@@ -2669,11 +2669,15 @@ mod tests {
                 },
             )
             .expect("gate should build");
-        let permit = gate.try_acquire().await.expect("permit should acquire");
+        let mut permit = gate.try_acquire().await.expect("permit should acquire");
         assert!(aether_runtime::AdmissionPermitHealth::is_healthy(&permit));
 
+        // Block the only runtime thread past the TTL, then wait for renewal to detect the loss.
         std::thread::sleep(Duration::from_millis(30));
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::timeout(Duration::from_secs(1), &mut permit.renew_task)
+            .await
+            .expect("renewal task should exit after lease loss")
+            .expect("renewal task should complete normally");
 
         assert!(!aether_runtime::AdmissionPermitHealth::is_healthy(&permit));
     }
