@@ -716,6 +716,17 @@ describe('UsageRecordsTable', () => {
       .toBe('Fast')
   })
 
+  it('shows the Persistent reasoning badge next to the model name', () => {
+    const root = mountUsageRecordsTable([buildRecord({
+      requested_reasoning_effort: 'persistent',
+      reasoning_effort: 'persistent',
+    })])
+
+    const badge = root.querySelector('[data-usage-model-badge="reasoning"]')
+    expect(badge?.textContent?.trim()).toBe('Persistent')
+    expect(badge?.getAttribute('title')).toBe('Persistent reasoning')
+  })
+
   it('shows the Gemini thinkingLevel reasoning effort next to the model name', () => {
     const root = mountUsageRecordsTable([buildRecord({
       model: 'gemini-3.8-flash',
@@ -895,6 +906,30 @@ describe('UsageRecordsTable', () => {
     },
   )
 
+  it('reports settled model costs and discounts on the current admin page', () => {
+    const root = mountUsageRecordsTable([
+      buildRecord({ id: 'one', service_tier: 'priority', pricing_status: 'complete', cost: 0,
+        actual_service_tier: 'default', processing_tier_fallback_reason: 'ignored_default' }),
+      buildRecord({ id: 'two', service_tier: 'ultrafast', pricing_status: 'complete', cost: 6.9,
+        actual_service_tier: 'priority', context_price_delta_usd: 3.3 }),
+      buildRecord({ id: 'three', service_tier: 'priority', pricing_status: 'no_rule', cost: 0 }),
+    ])
+    const stats = root.querySelector('details')?.textContent
+    expect(stats).toContain('Fast 1 · $0.000000')
+    expect(stats).toContain('Ultrafast 1 · $6.900000')
+    expect(stats).toContain('50.0%')
+    expect(stats).toContain('$3.300000')
+    expect(stats).toContain('未匹配计费规则 1')
+  })
+
+  it('shows the settled tier separately from the provider request', () => {
+    const root = mountUsageRecordsTable([buildRecord({
+      service_tier: 'priority', actual_service_tier: 'default', billing_processing_tier: 'standard',
+    })])
+    expect(root.querySelector<HTMLElement>('[data-usage-model-badge="fast"]')?.title)
+      .toBe('上游请求档位：Fast\n计费档位：standard')
+  })
+
   it.each(['ultrafast', 'flex', 'future-tier', ' UltraFast '])(
     'shows the final provider request tier %s without a fixed badge allowlist',
     (requested) => {
@@ -902,13 +937,14 @@ describe('UsageRecordsTable', () => {
         service_tier: requested,
         actual_service_tier: 'default',
       })])
+      const expectedLabel = requested.trim().toLowerCase() === 'ultrafast' ? 'Ultrafast' : requested.trim()
       const badges = [...root.querySelectorAll<HTMLElement>('[data-usage-model-badge="service-tier"]')]
       expect(badges.length).toBeGreaterThan(0)
       for (const badge of badges) {
-        expect(badge.textContent?.trim()).toBe(requested.trim())
-        expect(badge.title).toBe(`上游请求档位：${requested.trim()}\n计费档位：${requested.trim()}`)
+        expect(badge.textContent?.trim()).toBe(expectedLabel)
+        expect(badge.title).toBe(`上游请求档位：${expectedLabel}\n计费档位：${expectedLabel}`)
         expect(badge.getAttribute('aria-label')).toBe(
-          `上游请求档位：${requested.trim()}，计费档位：${requested.trim()}`,
+          `上游请求档位：${expectedLabel}，计费档位：${expectedLabel}`,
         )
       }
     },

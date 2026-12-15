@@ -2,19 +2,19 @@ import { describe, expect, it } from 'vitest'
 
 import {
   formatServiceTierFact,
-  hasServiceTierFact,
   normalizeServiceTierFact,
   resolveServiceTierFacts,
 } from '../service-tier'
 
 describe('service tier facts', () => {
-  it('uses the final provider request tier for display and billing', () => {
+  it('keeps the request, actual tier and settlement price separate', () => {
     const source: Record<string, unknown> = {
       service_tier: 'priority',
       actual_service_tier: 'default',
       settlement: {
         settlement_snapshot: {
           pricing_snapshot: {
+            client_processing_tier: 'ultrafast',
             requested_processing_tier: 'ignored-requested-snapshot',
             actual_processing_tier: 'ignored-actual-snapshot',
             billing_processing_tier: 'standard',
@@ -24,11 +24,10 @@ describe('service tier facts', () => {
     }
     const facts = resolveServiceTierFacts(source)
 
-    expect(facts).toEqual({ requested: 'priority' })
-    expect(hasServiceTierFact(facts)).toBe(true)
+    expect(facts).toEqual({ client: 'ultrafast', requested: 'priority', actual: 'default', billing: 'standard' })
   })
 
-  it('does not infer a tier from the provider response or settlement snapshot', () => {
+  it('displays provider and billing tiers without inventing a request tier', () => {
     const source: Record<string, unknown> = {
       actual_service_tier: 'flex',
       settlement: {
@@ -41,8 +40,7 @@ describe('service tier facts', () => {
     }
 
     const facts = resolveServiceTierFacts(source)
-    expect(facts).toEqual({ requested: null })
-    expect(hasServiceTierFact(facts)).toBe(false)
+    expect(facts).toEqual({ requested: null, actual: 'flex', billing: 'priority' })
   })
 
   it('normalizes only non-empty string facts', () => {

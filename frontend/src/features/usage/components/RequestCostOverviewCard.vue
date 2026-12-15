@@ -55,12 +55,18 @@
             <span class="ml-1 font-bold text-primary">{{ uploadAndSpeed }}</span>
           </span>
         </div>
-        <ServiceTierFacts
-          v-if="hasServiceTierFacts && processingTierPriceMultiplier === null"
-          class="mt-3"
-          :requested="serviceTierFacts.requested"
-          :price-multiplier="processingTierPriceMultiplier"
-        />
+        <p
+          v-if="pricingReason"
+          class="mt-2 text-xs text-muted-foreground"
+        >
+          {{ pricingReason }}
+        </p>
+        <p
+          v-if="contextDelta"
+          class="mt-2 text-xs text-muted-foreground"
+        >
+          {{ t('ui.contextDelta') }} {{ contextDelta > 0 ? '+' : '−' }}${{ Math.abs(contextDelta).toFixed(6) }}
+        </p>
         <div
           v-if="detail.chat_pii_redaction"
           data-request-detail-pii-redaction
@@ -99,7 +105,10 @@
         <div class="text-xs text-muted-foreground flex items-center gap-2 flex-wrap">
           <span class="font-medium text-foreground">{{ t('ui.tokenBilling') }}</span>
           <span class="font-mono font-medium text-foreground">
-            <template v-if="processingTierPriceMultiplier !== null">
+            <template v-if="processingTierPriceMultiplier === 0 && !displayTiers.length">
+              {{ processingTierLabel }} × 0 = ${{ tokenCostTotal.toFixed(6) }}
+            </template>
+            <template v-else-if="processingTierPriceMultiplier !== null">
               ${{ tokenCostBaseTotal.toFixed(6) }} × {{ processingTierPriceMultiplier }} ({{ processingTierLabel }} {{ t('ui.tier0eeaab6') }} </template>
             <template v-else>
               ${{ tokenCostTotal.toFixed(6) }}
@@ -423,6 +432,7 @@
 </template>
 
 <script setup lang="ts">
+import { getTotalInputContext } from '../token-normalization'
 import { useI18n } from '@/i18n'
 
 import { computed } from 'vue'
@@ -430,7 +440,6 @@ import { ShieldCheck } from 'lucide-vue-next'
 import Card from '@/components/ui/card.vue'
 import Badge from '@/components/ui/badge.vue'
 import Separator from '@/components/ui/separator.vue'
-import ServiceTierFacts from './ServiceTierFacts.vue'
 import type { RequestDetail } from '@/api/dashboard'
 import { formatTokens } from '@/utils/format'
 import { formatRecordLatencyPair, formatRecordUploadAndSpeed } from '../utils/usageRecordDisplay'
@@ -443,8 +452,8 @@ import {
 } from '../utils/settlement-pricing'
 import {
   formatServiceTierFact,
-  hasServiceTierFact,
   resolveServiceTierFacts,
+  tierReasonKey,
   type ServiceTierFactSource,
 } from '../utils/service-tier'
 import {
@@ -494,15 +503,22 @@ const detailPricingAvailable = computed(() => props.pricingAvailable)
 const detailTotalCostForDisplay = computed(() => props.totalCost)
 const displayInputTokens = computed(() => props.displayInputTokens)
 
-const serviceTierFacts = computed(() => resolveServiceTierFacts(headerModelRecord.value))
-
-const hasServiceTierFacts = computed(() => hasServiceTierFact(serviceTierFacts.value))
+const serviceTierFacts = computed(() => resolveServiceTierFacts({
+  ...headerModelRecord.value,
+  settlement: detail.value?.settlement,
+}))
 
 const settlementPricingSnapshot = computed(() => resolveSettlementPricingSnapshot(detail.value))
 
+const contextDelta = computed(() => getNestedNumber(settlementPricingSnapshot.value, 'context_price_delta_usd'))
+const pricingReason = computed(() => {
+  const reason = getNestedString(settlementPricingSnapshot.value, 'processing_tier_fallback_reason')
+  const key = tierReasonKey(reason)
+  return key ? t(key) : null
+})
+
 const processingTierLabel = computed(() => (
-  formatServiceTierFact(serviceTierFacts.value.requested)
-  ?? formatServiceTierFact(getNestedString(settlementPricingSnapshot.value, 'billing_processing_tier'))
+  formatServiceTierFact(serviceTierFacts.value.billing)
   ?? '处理'
 ))
 
@@ -623,22 +639,38 @@ const effectiveCacheReadCost = computed(() =>
   ?? 0,
 )
 
-// Fast/Priority 的倍率目录是由后端从 Standard 目录物化出来的。详情页的阶梯与
-// 分项成本保留 Standard 基准值，倍率统一显示在 Token 计费标题中，避免把倍率
-// 隐藏在每个单价和每个分项成本里。
+// Legacy snapshots store only the multiplied amounts.
 function removeProcessingTierMultiplier(value: number): number {
   const multiplier = processingTierPriceMultiplier.value
   if (multiplier === null || multiplier <= 0) return value
   return value / multiplier
 }
 
-const displayInputCost = computed(() => removeProcessingTierMultiplier(effectiveInputCost.value))
+const baseTokenCosts = computed(() => {
+  if (!Array.isArray(settlementPricingSnapshot.value?.base_tiers) || !currentTier.value) return null
+  const tier = currentTier.value
+  const inputPrice = tier.input_price_per_1m ?? 0
+  const writePrice = tier.cache_creation_price_per_1m ?? inputPrice * 1.25
+  const readPrice = tier.cache_read_price_per_1m ?? inputPrice * 0.1
+  const count = (key: string, fallback = 0) => getNestedNumber(billingResolvedDimensions.value, key) ?? fallback
+  const ttl = count('cache_ttl_minutes')
+  const hourly = count('cache_creation_ephemeral_1h_tokens', cacheCreationInputTokens1h.value)
+  const short = count('cache_creation_ephemeral_5m_tokens', cacheCreationInputTokens5m.value)
+  const other = count('cache_creation_uncategorized_tokens', Math.max(0, totalCacheCreationTokens.value - hourly - short))
+  const writeRate = (minutes: number) => getTierCachePriceForTTL(tier, minutes, 'cache_creation_price_per_1m') ?? writePrice
+  const readRate = getTierCachePriceForTTL(tier, ttl, 'cache_read_price_per_1m') ?? readPrice
+  return {
+    input: count('input_tokens', displayInputTokens.value) * inputPrice / 1_000_000,
+    output: count('output_tokens', detail.value?.tokens?.output ?? detail.value?.output_tokens ?? 0) * (tier.output_price_per_1m ?? 0) / 1_000_000,
+    creation: (hourly * writeRate(60) + short * writeRate(5) + other * writeRate(ttl)) / 1_000_000,
+    read: count('cache_read_tokens', detail.value?.cache_read_input_tokens ?? 0) * readRate / 1_000_000,
+  }
+})
 
-const displayOutputCost = computed(() => removeProcessingTierMultiplier(effectiveOutputCost.value))
-
-const displayCacheCreationCost = computed(() => removeProcessingTierMultiplier(effectiveCacheCreationCost.value))
-
-const displayCacheReadCost = computed(() => removeProcessingTierMultiplier(effectiveCacheReadCost.value))
+const displayInputCost = computed(() => baseTokenCosts.value?.input ?? removeProcessingTierMultiplier(effectiveInputCost.value))
+const displayOutputCost = computed(() => baseTokenCosts.value?.output ?? removeProcessingTierMultiplier(effectiveOutputCost.value))
+const displayCacheCreationCost = computed(() => baseTokenCosts.value?.creation ?? removeProcessingTierMultiplier(effectiveCacheCreationCost.value))
+const displayCacheReadCost = computed(() => baseTokenCosts.value?.read ?? removeProcessingTierMultiplier(effectiveCacheReadCost.value))
 
 const effectiveRequestCost = computed(() => {
   const snapshotCost = getNestedNumber(billingCostBreakdown.value, 'request_cost')
@@ -826,6 +858,12 @@ function restoreBaseTierPricing(tier: PricingTierLike): PricingTierLike {
 const displayTiers = computed(() => {
   if (!detail.value) return []
 
+  const base = settlementPricingSnapshot.value?.base_tiers
+  if (Array.isArray(base) && base.length && base.every(tier => asRecord(tier))) {
+    return base as PricingTierLike[]
+  }
+  // 历史 0 倍账单无法从结算价还原基准单价。
+  if (processingTierPriceMultiplier.value === 0) return []
   // 优先展示结算快照中已解析的价格目录，旧字段仅作回退。
   const resolvedTiers = resolveSettlementPricingTiers(detail.value)
   if (resolvedTiers) {
@@ -847,18 +885,24 @@ const displayTiers = computed(() => {
 const currentTierIndex = computed(() => {
   if (!detail.value) return 0
 
-  // 如果有阶梯定价，使用它的 tier_index
-  if (detail.value.tiered_pricing?.tier_index !== undefined) {
-    return detail.value.tiered_pricing.tier_index
+  const index = getNestedNumber(settlementPricingSnapshot.value, 'tier_index')
+    ?? getNestedNumber(billingSnapshot.value, 'tier_index')
+    ?? detail.value.tiered_pricing?.tier_index
+  if (index != null && Number.isInteger(index) && index >= 0 && index < displayTiers.value.length) {
+    return index
   }
 
-  const snapshotTierIndex = getNestedNumber(billingSnapshot.value, 'tier_index')
-  if (snapshotTierIndex !== null) {
-    return Math.max(0, Math.trunc(snapshotTierIndex))
-  }
-
-  // 单阶梯时默认是第0阶
-  return 0
+  const context = getNestedNumber(billingResolvedDimensions.value, 'total_input_context')
+    ?? detail.value.tiered_pricing?.total_input_context
+    ?? getTotalInputContext({
+      input_tokens: detail.value.input_tokens ?? detail.value.tokens?.input,
+      cache_creation_input_tokens: totalCacheCreationTokens.value,
+      cache_read_input_tokens: detail.value.cache_read_input_tokens,
+      api_format: detail.value.api_format,
+      endpoint_api_format: detail.value.endpoint_api_format,
+    })
+  const matched = displayTiers.value.findIndex(tier => tier.up_to == null || context <= tier.up_to)
+  return Math.max(0, matched)
 })
 
 const currentTier = computed<PricingTierLike | null>(() => {
@@ -923,22 +967,6 @@ const cacheCreationSplitRows = computed(() => {
   }
 
   return rows
-})
-
-// 总输入上下文（输入 + 缓存创建 + 缓存读取）
-const _totalInputContext = computed(() => {
-  if (!detail.value) return 0
-
-  // 优先使用 tiered_pricing 中的值
-  if (detail.value.tiered_pricing?.total_input_context !== undefined) {
-    return detail.value.tiered_pricing.total_input_context
-  }
-
-  // 否则手动计算
-  const input = detail.value.tokens?.input || detail.value.input_tokens || 0
-  const cacheCreation = totalCacheCreationTokens.value
-  const cacheRead = detail.value.cache_read_input_tokens || 0
-  return input + cacheCreation + cacheRead
 })
 
 // Token 费用总计

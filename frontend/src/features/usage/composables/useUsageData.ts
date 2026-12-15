@@ -733,6 +733,11 @@ export function useUsageData(options: UseUsageDataOptions) {
         // The list response is the authoritative snapshot of the final provider request. Do not
         // carry a tier forward when this response has no tier; doing so can leave a stale Fast
         // badge after the final upstream request falls back to Standard.
+        billing_processing_tier: statusProgressed ? record.billing_processing_tier ?? existing.billing_processing_tier : existing.billing_processing_tier,
+        client_processing_tier: statusProgressed ? record.client_processing_tier ?? existing.client_processing_tier : existing.client_processing_tier,
+        processing_tier_fallback_reason: statusProgressed ? record.processing_tier_fallback_reason ?? existing.processing_tier_fallback_reason : existing.processing_tier_fallback_reason,
+        context_price_delta_usd: statusProgressed ? record.context_price_delta_usd ?? existing.context_price_delta_usd : existing.context_price_delta_usd,
+        pricing_status: statusProgressed ? record.pricing_status ?? existing.pricing_status : existing.pricing_status,
         service_tier: statusProgressed
           ? (typeof record.service_tier === 'string' && record.service_tier.trim()
               ? record.service_tier

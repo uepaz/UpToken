@@ -86,6 +86,9 @@ function buildFastTierDetail(): RequestDetail {
     settlement: {
       settlement_snapshot: {
         pricing_snapshot: {
+          pricing_at_ms: 1797294091000,
+          client_processing_tier: 'fast',
+          actual_processing_tier: 'fast',
           billing_processing_tier: 'fast',
           processing_tier_price_multiplier: 2.5,
           tiered_pricing: {
@@ -324,8 +327,22 @@ describe('RequestDetailDrawer settlement pricing', () => {
     expect(document.body.textContent).not.toContain('输出 $0/M')
   })
 
-  it('shows Fast pricing as the base token cost multiplied by the Fast tier', async () => {
-    apiMocks.getRequestDetail.mockResolvedValue(buildFastTierDetail())
+  it.each([2.5, 0])('shows Fast pricing at %s times the base token cost', async (multiplier) => {
+    const detail = buildFastTierDetail()
+    if (multiplier === 0) {
+      detail.settlement = {
+        settlement_snapshot: {
+          pricing_snapshot: {
+            billing_processing_tier: 'fast',
+            processing_tier_price_multiplier: 0,
+            base_tiers: [{ up_to: null, input_price_per_1m: 5, output_price_per_1m: 30,
+              cache_creation_price_per_1m: 6.25, cache_read_price_per_1m: 0.5 }],
+          },
+        },
+        billing_snapshot: { resolved_dimensions: { input_tokens: 1116, output_tokens: 3028, cache_read_tokens: 205568 } },
+      }
+    }
+    apiMocks.getRequestDetail.mockResolvedValue(detail)
 
     let isOpen!: Ref<boolean>
     const Host = defineComponent({
@@ -348,13 +365,13 @@ describe('RequestDetailDrawer settlement pricing', () => {
     await nextTick()
 
     await vi.waitFor(() => {
-      expect(document.body.textContent).toContain('$0.199204 × 2.5 (Fast 层级)')
+      expect(document.body.textContent).toContain(`$0.199204 × ${multiplier} (Fast 层级)`)
       expect(document.body.textContent).toContain('输入 $5/M')
       expect(document.body.textContent).toContain('输出 $30/M')
       expect(document.body.textContent).toContain('缓存创建 $6.25/M')
       expect(document.body.textContent).toContain('缓存读取 $0.5/M')
       expect(document.body.textContent).not.toContain('缓存创建(30min)')
-      expect(document.body.querySelector('[data-testid="service-tier-facts"]')).toBeNull()
+      expect(document.body.textContent).not.toMatch(/客户端请求层级|上游请求层级|上游实际层级|计费层级|Fast 倍率|定价快照时间/)
     })
   })
 
@@ -394,7 +411,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
 
   it.each([
     { tier: 'priority', label: 'Fast', badgeKey: 'fast' },
-    { tier: 'ultrafast', label: 'ultrafast', badgeKey: 'service-tier' },
+    { tier: 'ultrafast', label: 'Ultrafast', badgeKey: 'service-tier' },
     { tier: 'future-tier', label: 'future-tier', badgeKey: 'service-tier' },
   ])('shows mapping, response model, reasoning, $tier, and Cyber together in the model header', async ({ tier, label, badgeKey }) => {
     apiMocks.getRequestDetail.mockResolvedValue({
@@ -411,7 +428,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
         reasoning: { effort: 'xhigh' },
       },
       service_tier: tier,
-      // A response-side tier must not be used for the Fast badge or billing.
+      // A response-side tier must not be used for the request badge.
       actual_service_tier: 'default',
       provider_request_body: {
         model: 'gpt-5.1',
@@ -478,11 +495,6 @@ describe('RequestDetailDrawer settlement pricing', () => {
       expect(modelRow?.querySelector('[data-request-detail-model-badge="cyber"]')?.textContent)
         .toContain('Cyber')
       expect(modelLayout?.querySelector('[data-request-detail-model-badges-row]')).toBeNull()
-      const serviceTierFacts = document.body.querySelector('[data-testid="service-tier-facts"]')
-      expect([...serviceTierFacts?.querySelectorAll('dt') ?? []].map(node => node.textContent?.trim()))
-        .toEqual(['上游请求层级', '计费层级'])
-      expect([...serviceTierFacts?.querySelectorAll('dd') ?? []].map(node => node.textContent?.trim()))
-        .toEqual([label, label])
     })
   })
 
@@ -553,10 +565,6 @@ describe('RequestDetailDrawer settlement pricing', () => {
         .toContain('xhigh -> max')
       expect(document.body.querySelector('[data-request-detail-model-badge="fast"]')?.textContent)
         .toContain('Fast')
-      const tierValues = [
-        ...document.body.querySelectorAll('[data-testid="service-tier-facts"] dd'),
-      ].map(node => node.textContent?.trim())
-      expect(tierValues).toEqual(['Fast', 'Fast'])
     })
   })
 
@@ -663,10 +671,6 @@ describe('RequestDetailDrawer settlement pricing', () => {
       expect(document.body.querySelector('[data-request-detail-model-badge="reasoning"]')?.textContent?.trim())
         .toBe('xhigh -> max')
       expect(document.body.querySelector('[data-request-detail-model-badge="fast"]')).toBeNull()
-      const tierValues = [
-        ...document.body.querySelectorAll('[data-testid="service-tier-facts"] dd'),
-      ].map(node => node.textContent?.trim())
-      expect(tierValues).toEqual(['default', 'default'])
     })
   })
 
@@ -825,7 +829,5 @@ describe('RequestDetailDrawer settlement pricing', () => {
     expect(document.body.querySelector('[data-request-detail-model-badge="reasoning"]')?.textContent?.trim())
       .toBe('xhigh')
     expect(document.body.querySelector('[data-request-detail-model-badge="fast"]')).toBeNull()
-    expect([...document.body.querySelectorAll('[data-testid="service-tier-facts"] dd')]
-      .some(node => node.textContent?.trim() === 'Fast')).toBe(false)
   })
 })

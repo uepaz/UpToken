@@ -1,7 +1,7 @@
 import { translate } from '@/i18n'
 import type { RequestDetail } from '@/api/dashboard'
 import type { RequestTrace } from '@/api/requestTrace'
-import { formatByteSize, formatCompactNumber, formatTokens } from '@/utils/format'
+import { formatByteSize, formatCompactNumber } from '@/utils/format'
 
 export type RequestStateStatus = 'pending' | 'streaming' | 'completed' | 'failed' | 'cancelled'
 
@@ -306,15 +306,10 @@ export function formatPrice(price: number): string {
 
 // 获取阶梯范围文本
 export function getTierRangeText(tier: { up_to?: number | null }, index: number, tiers: Array<{ up_to?: number | null }>): string {
-  const prevTier = index > 0 ? tiers[index - 1] : null
-  const start = prevTier?.up_to ? prevTier.up_to + 1 : 0
-
-  if (tier.up_to) {
-    if (start === 0) {
-      return `0 ~ ${formatTokens(tier.up_to)} tokens`
-    }
-    return `${formatTokens(start)} ~ ${formatTokens(tier.up_to)} tokens`
+  const previous = tiers[index - 1]?.up_to
+  if (tier.up_to == null) {
+    return previous == null ? '≥ 0 tokens' : `> ${previous.toLocaleString()} tokens`
   }
-  // 无上限的情况
-  return `> ${formatTokens(start)} tokens`
+  const start = previous == null ? 0 : previous + 1
+  return `${start.toLocaleString()} ~ ${tier.up_to.toLocaleString()} tokens`
 }

@@ -475,6 +475,7 @@
 </template>
 
 <script setup lang="ts">
+import { resolveServiceTierFacts } from '../utils/service-tier'
 import { useI18n } from '@/i18n'
 
 import { ref, shallowRef, watch, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
@@ -869,6 +870,9 @@ const displayInputTokens = computed(() => {
     effective_input_tokens: detail.value.effective_input_tokens,
     input_tokens: detail.value.input_tokens ?? detail.value.tokens?.input,
     cache_read_input_tokens: detail.value.cache_read_input_tokens,
+    cache_creation_input_tokens: detail.value.cache_creation_input_tokens,
+    cache_creation_ephemeral_5m_input_tokens: detail.value.cache_creation_input_tokens_5m,
+    cache_creation_ephemeral_1h_input_tokens: detail.value.cache_creation_input_tokens_1h,
     api_format: detail.value.api_format,
     endpoint_api_format: detail.value.endpoint_api_format,
   })
@@ -1017,6 +1021,8 @@ const headerModelRecord = computed(() => {
     ),
     reasoning_effort: resolveHeaderModelTextField('reasoning_effort', currentDetail),
     service_tier: resolveHeaderModelTextField('service_tier', currentDetail),
+    actual_service_tier: resolveHeaderModelTextField('actual_service_tier', currentDetail),
+    billing_processing_tier: resolveServiceTierFacts({ settlement: currentDetail?.settlement }).billing ?? summary?.billing_processing_tier,
     error_message: errorMessage,
   }
 })

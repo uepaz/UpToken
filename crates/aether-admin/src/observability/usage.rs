@@ -1473,6 +1473,30 @@ pub fn admin_usage_record_json(
             json!(actual_service_tier),
         );
     }
+    if let Some(metadata) = item.request_metadata.as_ref() {
+        if let Some(pricing) = metadata.pointer("/settlement_snapshot/pricing_snapshot") {
+            for field in [
+                "billing_processing_tier",
+                "processing_tier_fallback_reason",
+                "context_price_delta_usd",
+                "client_processing_tier",
+            ] {
+                if let Some(value) = pricing
+                    .get(field)
+                    .filter(|v| v.is_number() || v.is_string())
+                {
+                    object.insert(field.to_owned(), value.clone());
+                }
+            }
+        }
+        if let Some(status) = metadata
+            .get("billing_snapshot_status")
+            .or_else(|| metadata.pointer("/billing_snapshot/status"))
+            .and_then(Value::as_str)
+        {
+            object.insert("pricing_status".into(), json!(status));
+        }
+    }
     payload
 }
 

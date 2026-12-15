@@ -190,13 +190,17 @@ export function getApiFormatTooltip(record: UsageRecord): string {
   return displayFormat
 }
 
-export function getReasoningEffort(record: UsageRecord): string | null {
+export function getReasoningEffort(
+  record: Pick<UsageRecord, 'requested_reasoning_effort' | 'reasoning_effort'>,
+): string | null {
   const requested = record.requested_reasoning_effort?.trim()
   const actual = record.reasoning_effort?.trim()
+  const formatEffort = (effort: string) => effort.toLowerCase() === 'persistent' ? 'Persistent' : effort
   if (requested && actual && requested.toLowerCase() !== actual.toLowerCase()) {
-    return `${requested} -> ${actual}`
+    return `${formatEffort(requested)} -> ${formatEffort(actual)}`
   }
-  return actual || requested || null
+  const effort = actual || requested
+  return effort ? formatEffort(effort) : null
 }
 
 export function hasCyberPolicyError(record: UsageRecord): boolean {
@@ -227,16 +231,16 @@ export function canonicalServiceTier(value: string | null): string | null {
 
 export function buildServiceTierBadgePresentation(
   requestedRaw: string | null,
+  billingTier?: string | null,
 ): ServiceTierBadgePresentation {
   const titleLines: string[] = []
   const requestedLabel = formatServiceTierFact(requestedRaw)
   if (requestedLabel) titleLines.push(`上游请求档位：${requestedLabel}`)
-  // Billing is resolved from the same final provider request tier. Keep it
-  // explicit in the tooltip without consulting a response-side tier.
-  if (requestedLabel) titleLines.push(`计费档位：${requestedLabel}`)
+  const billingLabel = formatServiceTierFact(billingTier) ?? requestedLabel
+  if (billingLabel) titleLines.push(`计费档位：${billingLabel}`)
   const title = titleLines.join('\n')
   return {
-    label: 'Fast',
+    label: requestedLabel ?? 'Fast',
     className: '!bg-transparent text-blue-500 dark:text-blue-300',
     title,
     ariaLabel: titleLines.join('，'),
@@ -246,9 +250,9 @@ export function buildServiceTierBadgePresentation(
 export function getServiceTierBadge(record: UsageRecord): ServiceTierBadgePresentation | null {
   const requestedRaw = normalizeServiceTier(record.service_tier)
   const requested = canonicalServiceTier(requestedRaw)
-  const requestedFast = requested === 'priority'
+  const requestedFast = requested === 'priority' || requested === 'ultrafast'
   if (!requestedFast) return null
-  return buildServiceTierBadgePresentation(requestedRaw)
+  return buildServiceTierBadgePresentation(requestedRaw, record.billing_processing_tier)
 }
 
 export function getServiceTierTitle(record: UsageRecord): string {
@@ -258,7 +262,7 @@ export function getServiceTierTitle(record: UsageRecord): string {
   const requested = formatServiceTierFact(record.service_tier)
   return [
     requested ? `上游请求档位：${requested}` : null,
-    requested ? `计费档位：${requested}` : null,
+    requested ? `计费档位：${formatServiceTierFact(record.billing_processing_tier) ?? requested}` : null,
   ].filter((line): line is string => Boolean(line)).join('\n')
 }
 
@@ -277,4 +281,30 @@ export function getModelTooltip(record: UsageRecord): string {
     mappingModel && mappingModel !== requestModel ? `映射模型: ${mappingModel}` : null,
     responseModel && responseModel !== requestModel ? `响应模型: ${responseModel}` : null,
   ].filter((line): line is string => Boolean(line)).join('\n') + suffix
+}
+
+export function summarizePagePricing(records: UsageRecord[]) {
+  const fast = { count: 0, cost: 0 }
+  const ultrafast = { count: 0, cost: 0 }
+  let downgraded = 0
+  let fallbacks = 0
+  let noRule = 0
+  let delta = 0
+  for (const record of records) {
+    if (record.pricing_status === 'no_rule') noRule++
+    if (record.pricing_status ? record.pricing_status !== 'complete' : !record.billing_processing_tier) continue
+    const reason = record.processing_tier_fallback_reason
+    if (reason === 'missing_overlay' || reason === 'input_context_tier') fallbacks++
+    delta += record.context_price_delta_usd ?? 0
+    const requested = canonicalServiceTier(normalizeServiceTier(record.service_tier))
+    if (requested !== 'priority' && requested !== 'ultrafast') continue
+    const group = requested === 'priority' ? fast : ultrafast
+    group.count++
+    group.cost += record.cost
+    const actual = normalizeServiceTier(record.actual_service_tier)
+    if (reason !== 'ignored_default' && (actual === 'default' || actual === 'standard' || actual === 'flex' || actual === 'batch'
+      || (requested === 'ultrafast' && canonicalServiceTier(actual) === 'priority'))) downgraded++
+  }
+  const total = fast.count + ultrafast.count
+  return { fast, ultrafast, delta, fallbacks, noRule, downgradeRate: total ? `${(100 * downgraded / total).toFixed(1)}%` : '—' }
 }

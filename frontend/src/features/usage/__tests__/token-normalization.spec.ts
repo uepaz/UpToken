@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest'
 
-import { getCacheCreationTokens, getCacheReadTokens, getEffectiveInputTokens } from '../token-normalization'
+import { getCacheCreationTokens, getCacheReadTokens, getEffectiveInputTokens, getTotalInputContext } from '../token-normalization'
 
 describe('usage token normalization', () => {
+  it('uses the upstream family when rebuilding legacy context at a tier boundary', () => {
+    const usage = { input_tokens: 272000, cache_read_input_tokens: 200000, cache_creation_input_tokens: 20000, api_format: 'claude:messages' }
+    const converted = { ...usage, endpoint_api_format: '/v1/responses' }
+    expect(getTotalInputContext(usage)).toBe(492000)
+    expect(getTotalInputContext(converted)).toBe(272000)
+    expect(getEffectiveInputTokens(converted)).toBe(52000)
+    expect(getEffectiveInputTokens({ ...converted, effective_input_tokens: 0 })).toBe(0)
+    expect(getTotalInputContext({ ...usage, endpoint_api_format: 'gemini:generate_content' })).toBe(272000)
+  })
+
   it('prefers explicit cache creation totals when present', () => {
     expect(getCacheCreationTokens({
       cache_creation_input_tokens: 18,

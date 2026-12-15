@@ -81,6 +81,7 @@ import { computed } from 'vue'
 import { Badge } from '@/components/ui'
 import { isCyberPolicyError } from '../utils/cyberError'
 import { formatServiceTierFact } from '../utils/service-tier'
+import { getReasoningEffort } from '../utils/usageRecordDisplay'
 
 type ModelBadgeKey = 'compact' | 'reasoning' | 'fast' | 'service-tier' | 'cyber' | 'reasoning_tokens'
 
@@ -101,6 +102,7 @@ interface UsageModelDisplayRecord {
   requested_reasoning_effort?: string | null
   reasoning_effort?: string | null
   service_tier?: string | null
+  billing_processing_tier?: string | null
   reasoning_tokens?: number
   error_message?: string | null
 }
@@ -142,14 +144,7 @@ const responseModel = computed(() => {
 
 const hasModelFacts = computed(() => mappingModel.value !== null || responseModel.value !== null)
 
-const reasoningLabel = computed(() => {
-  const requested = normalizeText(props.record.requested_reasoning_effort)
-  const actual = normalizeText(props.record.reasoning_effort)
-  if (requested && actual && requested.toLowerCase() !== actual.toLowerCase()) {
-    return `${requested} -> ${actual}`
-  }
-  return actual ?? requested
-})
+const reasoningLabel = computed(() => getReasoningEffort(props.record))
 
 const modelBadges = computed<ModelBadgePresentation[]>(() => {
   const badges: ModelBadgePresentation[] = []
@@ -164,17 +159,21 @@ const modelBadges = computed<ModelBadgePresentation[]>(() => {
     })
   }
   if (props.showReasoningBadge && reasoningLabel.value) {
+    const title = reasoningLabel.value === 'Persistent'
+      ? 'Persistent reasoning'
+      : `Reasoning: ${reasoningLabel.value}`
     badges.push({
       key: 'reasoning',
       label: reasoningLabel.value,
       variant: 'outline',
       className: 'border-primary/30 bg-primary/5 text-primary',
-      title: `Reasoning: ${reasoningLabel.value}`,
-      ariaLabel: `Reasoning: ${reasoningLabel.value}`,
+      title,
+      ariaLabel: title,
     })
   }
 
   const serviceTier = formatServiceTierFact(props.record.service_tier)
+  const billedTier = formatServiceTierFact(props.record.billing_processing_tier) ?? serviceTier
   if (props.showServiceTierBadge && serviceTier
     && !['auto', 'default', 'standard'].includes(serviceTier.toLowerCase())) {
     badges.push({
@@ -182,8 +181,8 @@ const modelBadges = computed<ModelBadgePresentation[]>(() => {
       label: serviceTier,
       variant: 'outline-transparent',
       className: 'text-blue-500 dark:text-blue-300',
-      title: `上游请求档位：${serviceTier}\n计费档位：${serviceTier}`,
-      ariaLabel: `上游请求档位：${serviceTier}，计费档位：${serviceTier}`,
+      title: `上游请求档位：${serviceTier}\n计费档位：${billedTier}`,
+      ariaLabel: `上游请求档位：${serviceTier}，计费档位：${billedTier}`,
     })
   }
 

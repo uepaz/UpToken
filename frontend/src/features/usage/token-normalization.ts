@@ -14,10 +14,13 @@ function toNonNegativeNumber(value: number | null | undefined): number {
 }
 
 function apiFamily(apiFormat: string | null | undefined): string {
-  return String(apiFormat || '')
+  const family = String(apiFormat || '')
     .split(':', 1)[0]
     .trim()
     .toLowerCase()
+  if (['openai_search', 'openai_realtime', '/v1/chat/completions', '/v1/responses', '/v1/responses/compact', '/v1/embeddings', '/v1/realtime', '/v1/rerank', '/v1/alpha/search'].includes(family)) return 'openai'
+  if (['google', 'gemini_interactions', '/v1/interactions', '/v1beta/interactions'].includes(family)) return 'gemini'
+  return family
 }
 
 export function getCacheCreationTokens(usage: UsageTokenLike): number {
@@ -34,24 +37,30 @@ export function getCacheReadTokens(usage: UsageTokenLike): number {
   return toNonNegativeNumber(usage.cache_read_input_tokens)
 }
 
+function upstreamFamily(usage: UsageTokenLike) {
+  return apiFamily(usage.endpoint_api_format?.trim() || usage.api_format)
+}
+
+export function getTotalInputContext(usage: UsageTokenLike): number {
+  const input = toNonNegativeNumber(usage.input_tokens)
+  const read = getCacheReadTokens(usage)
+  const creation = getCacheCreationTokens(usage)
+  switch (upstreamFamily(usage)) {
+    case 'openai': return Math.max(input, creation + read)
+    case 'gemini': return Math.max(input, read)
+    default: return input + creation + read
+  }
+}
+
 export function getEffectiveInputTokens(usage: UsageTokenLike): number {
-  const explicit = toNonNegativeNumber(usage.effective_input_tokens)
-  if (explicit > 0) {
-    return explicit
+  if (typeof usage.effective_input_tokens === 'number' && Number.isFinite(usage.effective_input_tokens)) {
+    return Math.max(0, usage.effective_input_tokens)
   }
-
-  const inputTokens = toNonNegativeNumber(usage.input_tokens)
-  const cacheReadTokens = toNonNegativeNumber(usage.cache_read_input_tokens)
-  if (inputTokens === 0 || cacheReadTokens === 0) {
-    return inputTokens
-  }
-
-  switch (apiFamily(usage.endpoint_api_format || usage.api_format)) {
-    case 'openai':
-    case 'gemini':
-    case 'google':
-      return Math.max(inputTokens - cacheReadTokens, 0)
-    default:
-      return inputTokens
+  const input = toNonNegativeNumber(usage.input_tokens)
+  const read = getCacheReadTokens(usage)
+  switch (upstreamFamily(usage)) {
+    case 'openai': return Math.max(input - read - getCacheCreationTokens(usage), 0)
+    case 'gemini': return Math.max(input - read, 0)
+    default: return input
   }
 }
