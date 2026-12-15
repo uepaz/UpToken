@@ -498,6 +498,40 @@ impl RuntimeState {
         }
     }
 
+    /// Amounts are integer billing units. A renewal never resurrects an expired or settled hold.
+    pub async fn update_wallet_hold(
+        &self,
+        subject: &str,
+        token: &str,
+        change: WalletHoldChange,
+    ) -> Result<bool, DataLayerError> {
+        if subject.is_empty() || token.is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "wallet hold identity missing".into(),
+            ));
+        }
+        if let WalletHoldChange::Reserve { amount, .. }
+        | WalletHoldChange::ReserveEstimate { amount, .. } = change
+        {
+            if amount == 0 || amount > MAX_REDIS_LUA_EXACT_INTEGER {
+                return Err(DataLayerError::InvalidInput(
+                    "invalid wallet reservation amount".into(),
+                ));
+            }
+        }
+        match self.backend.as_ref() {
+            RuntimeStateBackend::Memory(memory) => {
+                Ok(memory.update_wallet_hold(subject, token, change).await)
+            }
+            RuntimeStateBackend::Redis(redis) => {
+                redis
+                    .runtime
+                    .update_wallet_hold(subject, token, change)
+                    .await
+            }
+        }
+    }
+
     pub async fn check_and_consume_usage_limits(
         &self,
         input: UsageLimitInput<'_>,
@@ -910,6 +944,23 @@ pub enum UsageLimitCheck {
         limit: u64,
         retry_after: u64,
     },
+}
+
+pub const WALLET_HOLD_TTL_SECONDS: u64 = 900;
+
+#[derive(Clone, Copy, Debug)]
+pub enum WalletHoldChange {
+    Reserve {
+        amount: u64,
+        available: u64,
+    },
+    /// A positive wallet may cover one outstanding estimate above its balance.
+    ReserveEstimate {
+        amount: u64,
+        available: u64,
+    },
+    Renew,
+    Release,
 }
 
 const MAX_REDIS_LUA_EXACT_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -2013,6 +2064,115 @@ mod tests {
 
     mod usage_limit_cleanup {
         include!("redis/usage_limit_cleanup_tests.rs");
+    }
+
+    #[tokio::test]
+    async fn wallet_holds_are_atomic_and_releasing_twice_is_safe() {
+        async fn verify(state: &RuntimeState) {
+            use crate::WalletHoldChange::*;
+            let reserve = Reserve {
+                amount: 6,
+                available: 10,
+            };
+            let (a, b) = tokio::join!(
+                state.update_wallet_hold("alice", "a", reserve),
+                state.update_wallet_hold("alice", "b", reserve)
+            );
+            let a = a.unwrap();
+            assert_ne!(a, b.unwrap());
+            let winner = if a { "a" } else { "b" };
+            assert!(state
+                .update_wallet_hold("alice", winner, reserve)
+                .await
+                .unwrap());
+            assert!(state
+                .update_wallet_hold("alice", winner, Renew)
+                .await
+                .unwrap());
+            assert!(state.update_wallet_hold("bob", "b", reserve).await.unwrap());
+            assert!(state
+                .update_wallet_hold("alice", winner, Release)
+                .await
+                .unwrap());
+            assert!(!state
+                .update_wallet_hold("alice", winner, Release)
+                .await
+                .unwrap());
+            assert!(!state
+                .update_wallet_hold("alice", winner, Renew)
+                .await
+                .unwrap());
+            assert!(state
+                .update_wallet_hold("alice", "c", reserve)
+                .await
+                .unwrap());
+
+            let oversized = ReserveEstimate {
+                amount: 50,
+                available: 1,
+            };
+            assert!(!state
+                .update_wallet_hold(
+                    "carol",
+                    "fixed",
+                    Reserve {
+                        amount: 50,
+                        available: 1
+                    }
+                )
+                .await
+                .unwrap());
+            assert!(!state
+                .update_wallet_hold(
+                    "carol",
+                    "empty",
+                    ReserveEstimate {
+                        amount: 1,
+                        available: 0
+                    }
+                )
+                .await
+                .unwrap());
+            let (a, b) = tokio::join!(
+                state.update_wallet_hold("carol", "a", oversized),
+                state.update_wallet_hold("carol", "b", oversized)
+            );
+            let a = a.unwrap();
+            assert_ne!(a, b.unwrap());
+            let winner = if a { "a" } else { "b" };
+            assert!(state
+                .update_wallet_hold("carol", winner, oversized)
+                .await
+                .unwrap());
+            assert!(!state
+                .update_wallet_hold(
+                    "carol",
+                    "c",
+                    ReserveEstimate {
+                        amount: 1,
+                        available: 50
+                    }
+                )
+                .await
+                .unwrap());
+            assert!(state
+                .update_wallet_hold("carol", winner, Release)
+                .await
+                .unwrap());
+            assert!(state
+                .update_wallet_hold("carol", "c", oversized)
+                .await
+                .unwrap());
+        }
+        verify(&RuntimeState::memory(Default::default())).await;
+        if let Some((_server, runtime)) = redis_runtime_for_test("wallet-holds").await {
+            verify(&runtime).await;
+        } else {
+            assert!(
+                std::env::var_os("AETHER_REDIS_SERVER_BIN").is_none(),
+                "configured test Redis server failed to start"
+            );
+        }
     }
 
     #[tokio::test]

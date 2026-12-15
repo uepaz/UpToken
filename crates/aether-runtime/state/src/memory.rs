@@ -56,6 +56,7 @@ pub(crate) struct MemoryRuntimeBackend {
     kv: Mutex<HashMap<String, MemoryKvEntry>>,
     counters: MemoryRateLimitCounters,
     usage_limits: Mutex<MemoryUsageLimitState>,
+    wallet_holds: Mutex<HashMap<String, HashMap<String, (u64, Instant)>>>,
     sets: Mutex<HashMap<String, MemorySetEntry>>,
     scores: Mutex<HashMap<String, MemoryScoreEntry>>,
     queues: Mutex<HashMap<String, MemoryQueueStream>>,
@@ -647,6 +648,51 @@ impl MemoryRuntimeBackend {
         Ok(crate::RateLimitCheck::Allowed {
             remaining: remaining.unwrap_or(0),
         })
+    }
+
+    pub(crate) async fn update_wallet_hold(
+        &self,
+        subject: &str,
+        token: &str,
+        change: crate::WalletHoldChange,
+    ) -> bool {
+        use crate::WalletHoldChange::*;
+        let mut wallets = self.wallet_holds.lock().await;
+        let now = Instant::now();
+        let expiry = now + Duration::from_secs(crate::WALLET_HOLD_TTL_SECONDS);
+        if wallets.len() >= self.config.max_usage_limit_windows && !wallets.contains_key(subject) {
+            wallets.retain(|_, holds| holds.values().any(|(_, until)| *until > now));
+            if wallets.len() >= self.config.max_usage_limit_windows {
+                return false;
+            }
+        }
+        let holds = wallets.entry(subject.to_owned()).or_default();
+        holds.retain(|_, (_, until)| *until > now);
+        let result = match change {
+            Release => holds.remove(token).is_some(),
+            Renew => holds.get_mut(token).is_some_and(|entry| {
+                entry.1 = expiry;
+                true
+            }),
+            Reserve { amount, available } | ReserveEstimate { amount, available } => {
+                let pending = holds
+                    .iter()
+                    .filter(|(id, _)| id.as_str() != token)
+                    .fold(0u64, |sum, (_, (value, _))| sum.saturating_add(*value));
+                let first_estimate =
+                    matches!(change, ReserveEstimate { .. }) && pending == 0 && available > 0;
+                if first_estimate || amount <= available.saturating_sub(pending) {
+                    holds.insert(token.to_owned(), (amount, expiry));
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if holds.is_empty() {
+            wallets.remove(subject);
+        }
+        result
     }
 
     pub(crate) async fn check_and_consume_usage_limits(

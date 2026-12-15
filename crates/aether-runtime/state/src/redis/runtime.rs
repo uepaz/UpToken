@@ -466,6 +466,43 @@ impl RedisRuntimeRunner {
         Ok(RateLimitCheck::Rejected { scope, limit })
     }
 
+    pub(crate) async fn update_wallet_hold(
+        &self,
+        subject: &str,
+        token: &str,
+        change: crate::WalletHoldChange,
+    ) -> Result<bool, DataLayerError> {
+        use crate::WalletHoldChange::*;
+        let (action, amount, available) = match change {
+            Reserve { amount, available } => ("reserve", amount, available),
+            ReserveEstimate { amount, available } => ("estimate", amount, available),
+            Renew => ("renew", 0, 0),
+            Release => ("release", 0, 0),
+        };
+        let key = self.keyspace.key(&format!("wallet:inflight:{subject}"));
+        run_lane_with_timeout(
+            &self.connections,
+            RedisConnectionLane::Fast,
+            self.command_timeout_ms,
+            "wallet reservation",
+            async {
+                let mut connection = self.connections.connection(RedisConnectionLane::Fast);
+                let result = script(include_str!("wallet_hold.lua"))
+                    .key(key)
+                    .arg(action)
+                    .arg(token)
+                    .arg(amount)
+                    .arg(available.min(crate::MAX_REDIS_LUA_EXACT_INTEGER))
+                    .arg(crate::WALLET_HOLD_TTL_SECONDS)
+                    .invoke_async::<i64>(&mut connection)
+                    .await
+                    .map_redis_err()?;
+                Ok(result == 1)
+            },
+        )
+        .await
+    }
+
     pub(crate) async fn check_and_consume_usage_limits(
         &self,
         input: UsageLimitInput<'_>,
