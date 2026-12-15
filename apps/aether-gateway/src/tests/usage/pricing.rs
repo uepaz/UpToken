@@ -885,6 +885,14 @@ fn assert_usage_and_pricing(
         Some(CACHE_READ_PRICE_PER_1M)
     );
 
+    assert!(
+        stored_usage
+            .request_metadata
+            .as_ref()
+            .and_then(|value| value.pointer("/settlement_snapshot/pricing_snapshot/pricing_at_ms"))
+            .is_some_and(Value::is_u64),
+        "terminal usage must carry its admission price timestamp"
+    );
     let snapshot = billing_snapshot(stored_usage);
     assert_eq!(
         snapshot.get("status").and_then(Value::as_str),
@@ -1566,4 +1574,87 @@ async fn gateway_records_gemini_stream_usage_and_pricing_with_cache_read_tokens_
     assert_candidate_success(gateway.request_candidate_repository.as_ref(), &request_id).await;
 
     gateway.shutdown();
+}
+
+#[test]
+fn wallet_hold_blocks_concurrent_spend_then_releases_on_settlement() {
+    run_async_test_on_large_stack("wallet-hold", async {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let started = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let runtime = Router::new().route("/v1/execute/sync", any({
+            let started = started.clone();
+            let resume = resume.clone();
+            let calls = calls.clone();
+            move |request: Request| {
+                let started = started.clone();
+                let resume = resume.clone();
+                let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    let request_id = execution_request_id(request).await;
+                    if first {
+                        started.notify_one();
+                        resume.notified().await;
+                    }
+                    Json(json!({"request_id":request_id,"status_code":200,"headers":{"content-type":"application/json"},
+                        "body":{"json_body":{"id":"chatcmpl-wallet","object":"chat.completion","model":"gpt-5",
+                        "choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}}}))
+                }
+            }
+        }));
+        let user = "wallet-hold-user";
+        let mut account = sample_wallet_snapshot(user);
+        account.balance = 0.05;
+        let wallet = Arc::new(InMemoryWalletRepository::seed(vec![account]));
+        let gateway = start_local_billing_gateway_for_client(
+            OPENAI_SPEC,
+            OPENAI_SPEC.api_format,
+            "wallet-hold-client",
+            "wallet-hold-key",
+            user,
+            runtime,
+            Some(wallet),
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let send = || {
+            client
+                .post(format!("{}/v1/chat/completions", gateway.gateway_url))
+                .bearer_auth("wallet-hold-client")
+                .json(&json!({"model":"gpt-5","messages":[]}))
+                .timeout(std::time::Duration::from_secs(15))
+                .send()
+        };
+        // The default 4096 output tokens cost $0.06144, above the $0.05 balance.
+        // The first request can still run and its actual charge is only $0.00006.
+        let first = tokio::spawn(send());
+        tokio::time::timeout(std::time::Duration::from_secs(10), started.notified())
+            .await
+            .unwrap();
+        let second = send().await.unwrap();
+        resume.notify_one();
+        assert_eq!(second.status(), StatusCode::PAYMENT_REQUIRED);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let response = first.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let id = response_request_id(response.headers());
+        let usage =
+            wait_for_usage_status(gateway.usage_repository.as_ref(), &id, "completed").await;
+        assert_cost_close(usage.total_cost_usd, 0.00006);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let next = send().await.unwrap();
+                if next.status() == StatusCode::OK {
+                    break;
+                }
+                assert_eq!(next.status(), StatusCode::PAYMENT_REQUIRED);
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("settlement must release the hold");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        gateway.shutdown();
+    });
 }

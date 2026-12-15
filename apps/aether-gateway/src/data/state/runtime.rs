@@ -2336,7 +2336,9 @@ impl GatewayDataState {
     }
 
     pub(crate) fn usage_worker_queue(&self) -> Option<std::sync::Arc<dyn RuntimeQueueStore>> {
-        self.usage_worker_queue.clone()
+        self.usage_worker_queue
+            .clone()
+            .map(|state| state as std::sync::Arc<dyn RuntimeQueueStore>)
     }
 
     pub(crate) async fn find_billing_model_context(

@@ -535,7 +535,8 @@ fn truncate_usage_body_string(value: &str, max_bytes: usize) -> String {
     .to_string()
 }
 
-fn json_serialized_len<T: Serialize>(value: &T) -> Option<u64> {
+/// Count compact JSON bytes without allocating a second copy of the body.
+pub fn json_serialized_len<T: Serialize>(value: &T) -> Option<u64> {
     let mut writer = CountingWriter::default();
     serde_json::to_writer(&mut writer, value).ok()?;
     Some(writer.bytes)

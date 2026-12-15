@@ -282,6 +282,7 @@ pub(super) struct ResponsesProviderAttempt {
     /// token travels with terminal usage and can be reused to re-estimate the
     /// amount when a transparent retry switches to a different provider.
     plan_usage_cost_reservation: Option<ResponsesPlanUsageCostReservation>,
+    wallet_hold: Option<crate::control::WalletHold>,
     terminal_error_body: Option<String>,
     /// 观察到的 provider 终态事实，与「为什么现在结算」这个信号分开保存。
     /// 客户端投递失败不会把它擦掉。
@@ -605,6 +606,19 @@ pub(super) async fn begin_unowned_responses_websocket_turn(
     )
     .await?;
 
+    if let Err(error) =
+        crate::control::prepare_billing_admission(state, &plan, &mut report_context).await
+    {
+        release_local_pool_key_lease(
+            state,
+            LocalExecutionEffectContext {
+                plan: &plan,
+                report_context: report_context.as_ref(),
+            },
+        )
+        .await;
+        return Err(error);
+    }
     let balance_rejection = execution_plan_balance_capacity_rejection(
         state,
         control_decision,
@@ -744,6 +758,28 @@ pub(super) async fn begin_unowned_responses_websocket_turn(
             .is_some_and(PlanUsagePolicySnapshot::uses_wallet_fallback),
     )
     .await?;
+    let wallet_hold = match crate::control::reserve_wallet_hold(
+        state,
+        control_decision,
+        &plan,
+        &mut report_context,
+    )
+    .await
+    {
+        Ok(hold) => hold,
+        Err(error) => {
+            admission.release().await;
+            release_local_pool_key_lease(
+                state,
+                LocalExecutionEffectContext {
+                    plan: &plan,
+                    report_context: report_context.as_ref(),
+                },
+            )
+            .await;
+            return Err(error);
+        }
+    };
     crate::request_diagnostics::record_live_usage_start(&mut report_context, request_started_at);
     let live_clock = state
         .live_request_clocks
@@ -768,6 +804,7 @@ pub(super) async fn begin_unowned_responses_websocket_turn(
     let plan_usage_cost_reservation = cost_reservation.map(|guard| guard.disarm());
 
     Ok(ResponsesProviderAttempt {
+        wallet_hold,
         lifecycle,
         next_candidate_index: parts
             .extensions
@@ -1240,6 +1277,13 @@ impl ResponsesProviderAttempt {
         outcome: ResponsesWebSocketTurnOutcome,
         usage_finalization: AttemptUsageFinalization,
     ) -> Option<DeferredAttemptUsage> {
+        if matches!(usage_finalization, AttemptUsageFinalization::Record) {
+            if let Some(hold) = self.wallet_hold.as_mut() {
+                hold.hand_off();
+            }
+        } else if let Some(hold) = self.wallet_hold.take() {
+            hold.release().await;
+        }
         let facts = attempt_facts_for_outcome(self.provider_outcome, self.client_delivery, outcome);
         if self.upstream_request_state.may_have_reached_provider()
             && !facts.provider.is_terminal()

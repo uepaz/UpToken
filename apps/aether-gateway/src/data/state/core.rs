@@ -2,7 +2,7 @@ use aether_data::{DataBackends, DataLayerError, DatabaseDriver};
 use aether_data_contracts::repository::candidate_selection::MinimalCandidateSelectionReadRepository;
 use aether_data_contracts::repository::candidates::RequestCandidateReadRepository;
 use aether_data_contracts::repository::provider_catalog::ProviderCatalogReadRepository;
-use aether_runtime_state::RuntimeQueueStore;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -567,7 +567,7 @@ impl GatewayDataState {
 
     pub(crate) fn with_usage_worker_queue(
         mut self,
-        queue: Option<Arc<dyn RuntimeQueueStore>>,
+        queue: Option<Arc<aether_runtime_state::RuntimeState>>,
     ) -> Self {
         self.usage_worker_queue = queue;
         self

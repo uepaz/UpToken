@@ -20,6 +20,10 @@ use crate::keyed_lock::KeyedAsyncLockPool;
 pub trait UsageSettlementWriter: Send + Sync {
     fn has_usage_settlement_writer(&self) -> bool;
 
+    async fn release_wallet_hold(&self, _user: &str, _token: &str) -> Result<(), DataLayerError> {
+        Ok(())
+    }
+
     async fn reconcile_usage_policy_cost(
         &self,
         _input: ReconcileUsagePolicyCostInput,
@@ -157,7 +161,20 @@ pub(crate) async fn settle_usage_after_upsert(
         }
         reconcile_usage_policy_cost_for_event(writer, event).await?;
     }
-    settle_usage_if_needed(writer, usage).await
+    settle_usage_if_needed(writer, usage).await?;
+    if matches!(
+        event.event_type,
+        UsageEventType::Completed | UsageEventType::Cancelled | UsageEventType::Failed
+    ) && matches!(usage.status.as_str(), "completed" | "failed" | "cancelled")
+    {
+        if let (Some(user), Some(token)) = (
+            event.data.user_id.as_deref(),
+            event.data.wallet_hold.as_deref(),
+        ) {
+            writer.release_wallet_hold(user, token).await?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn settle_usage_with_reconciled_cost(

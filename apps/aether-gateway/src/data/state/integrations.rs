@@ -242,6 +242,16 @@ impl BillingModelContextLookup for GatewayDataState {
 
 #[async_trait]
 impl UsageSettlementWriter for GatewayDataState {
+    async fn release_wallet_hold(&self, user: &str, token: &str) -> Result<(), DataLayerError> {
+        if let Some(runtime) = &self.usage_worker_queue {
+            runtime
+                .update_wallet_hold(user, token, aether_runtime_state::WalletHoldChange::Release)
+                .await
+                .map_err(|e| DataLayerError::UnexpectedValue(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     fn has_usage_settlement_writer(&self) -> bool {
         GatewayDataState::has_settlement_writer(self)
     }

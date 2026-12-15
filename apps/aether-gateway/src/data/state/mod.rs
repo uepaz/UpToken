@@ -160,7 +160,6 @@ use aether_data_contracts::repository::video_tasks::{
     StoredVideoTask, UpsertVideoTask, VideoTaskLookupKey, VideoTaskModelCount,
     VideoTaskQueryFilter, VideoTaskReadRepository, VideoTaskStatusCount, VideoTaskWriteRepository,
 };
-use aether_runtime_state::RuntimeQueueStore;
 
 pub(crate) use self::referrals::{
     ReferralAdminOverviewStats, ReferralAdminStats, ReferralMutationStatus,
@@ -207,7 +206,7 @@ pub(crate) struct GatewayDataState {
     usage_writer: Option<Arc<dyn UsageWriteRepository>>,
     user_reader: Option<Arc<dyn UserReadRepository>>,
     user_preferences: Option<Arc<RwLock<BTreeMap<String, StoredUserPreferenceRecord>>>>,
-    usage_worker_queue: Option<Arc<dyn RuntimeQueueStore>>,
+    usage_worker_queue: Option<Arc<aether_runtime_state::RuntimeState>>,
     video_task_reader: Option<Arc<dyn VideoTaskReadRepository>>,
     video_task_writer: Option<Arc<dyn VideoTaskWriteRepository>>,
     wallet_reader: Option<Arc<dyn WalletReadRepository>>,

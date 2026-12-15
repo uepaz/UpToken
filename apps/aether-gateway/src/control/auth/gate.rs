@@ -9,6 +9,9 @@ use crate::stage_metrics::observe_gateway_stage_ms;
 use crate::{AppState, GatewayError};
 
 const DAILY_QUOTA_EPSILON_USD: f64 = 0.000_000_01;
+const WALLET_MAX_INPUT_TOKENS: i64 = 200_000;
+const WALLET_DEFAULT_OUTPUT_TOKENS: u64 = 4_096;
+const WALLET_MAX_OUTPUT_TOKENS: u64 = 128_000;
 const AUTH_PRICING_VALIDATION_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 // Billing mutations clear this cache locally. The bounded stale window leaves
 // room for cross-node propagation without synchronously reloading at every
@@ -98,6 +101,300 @@ pub(crate) async fn request_model_local_rejection(
     Ok(None)
 }
 
+/// Freeze the final candidate's tariff before admission. Only price fields travel to the worker.
+pub(crate) async fn prepare_billing_admission(
+    state: &AppState,
+    plan: &aether_contracts::ExecutionPlan,
+    report: &mut Option<serde_json::Value>,
+) -> Result<(), GatewayError> {
+    let Some(context) = report.as_mut().and_then(serde_json::Value::as_object_mut) else {
+        return Ok(());
+    };
+    context.remove("billing_admission");
+    let model_id = context
+        .get("model_id")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty());
+    let global = context
+        .get("global_model_name")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty());
+    if model_id.is_none() && global.is_none() {
+        return Ok(());
+    }
+    let Some(mut pricing) =
+        load_execution_plan_billing_context(state, plan, model_id, global).await?
+    else {
+        return Ok(());
+    };
+    pricing.model_config = None;
+    pricing.global_model_config = None;
+    let format = crate::ai_serving::normalize_api_format_alias(&plan.provider_api_format);
+    let body = plan.body.json_body.as_ref();
+    let tier =
+        aether_data_contracts::repository::usage::extract_provider_service_tier_from_body(body);
+    let catalog = aether_billing::BillingModelPricingSnapshot::from(&pricing);
+    catalog
+        .authorization_candidates_for_format(tier.as_deref(), Some(&format))
+        .map_err(|err| GatewayError::Internal(err.to_string()))?;
+    let input_bytes = body.and_then(|body| request_input_bytes(&format, body, None));
+    context.insert(
+        "billing_admission".into(),
+        serde_json::json!({
+            "request_id":plan.request_id,"provider_id":plan.provider_id,"key_id":plan.key_id,
+            "pricing_at_ms":chrono::Utc::now().timestamp_millis(),"pricing":pricing,
+            "input_bytes":input_bytes,
+        }),
+    );
+    Ok(())
+}
+
+pub(crate) struct WalletHold {
+    runtime: std::sync::Arc<aether_runtime_state::RuntimeState>,
+    user: String,
+    token: String,
+    renewal: tokio::task::JoinHandle<()>,
+    handed_off: bool,
+}
+
+impl WalletHold {
+    pub(crate) fn hand_off(&mut self) {
+        self.handed_off = true;
+    }
+
+    pub(crate) async fn release(mut self) {
+        self.renewal.abort();
+        self.handed_off = true;
+        let _ = self
+            .runtime
+            .update_wallet_hold(
+                &self.user,
+                &self.token,
+                aether_runtime_state::WalletHoldChange::Release,
+            )
+            .await;
+    }
+}
+
+impl Drop for WalletHold {
+    fn drop(&mut self) {
+        self.renewal.abort();
+        if !self.handed_off {
+            let runtime = self.runtime.clone();
+            let user = self.user.clone();
+            let token = self.token.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = runtime
+                        .update_wallet_hold(
+                            &user,
+                            &token,
+                            aether_runtime_state::WalletHoldChange::Release,
+                        )
+                        .await;
+                });
+            }
+        }
+    }
+}
+
+fn wallet_admission<'a>(
+    state: &AppState,
+    report: Option<&'a serde_json::Value>,
+) -> Option<&'a serde_json::Value> {
+    if !state.usage_runtime.is_enabled() || !state.data.has_settlement_writer() {
+        return None;
+    }
+    report.filter(|r| r.pointer("/billing_admission/pricing").is_some())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WalletEstimate {
+    amount: f64,
+    // Fixed charges must be covered even when this is the first request.
+    minimum: f64,
+}
+
+// Wallet estimates are only used for concurrency control. Plan limits use the
+// full byte count and require an explicit bound for paid output.
+fn wallet_estimate_usd(
+    plan: &aether_contracts::ExecutionPlan,
+    report: &serde_json::Value,
+) -> Result<Option<WalletEstimate>, GatewayError> {
+    let admission = &report["billing_admission"];
+    let mut pricing: aether_billing::BillingModelPricingSnapshot =
+        serde_json::from_value(admission["pricing"].clone())
+            .map_err(|err| GatewayError::Internal(err.to_string()))?;
+    let multiplier =
+        aether_data_contracts::repository::usage::billing_multiplier_snapshot(Some(report))
+            .map_err(|err| GatewayError::Internal(err.to_string()))?;
+    let format = crate::ai_serving::normalize_api_format_alias(&plan.provider_api_format);
+    if multiplier.is_some() {
+        pricing.provider_billing_type = None;
+        pricing.provider_api_key_rate_multipliers = None;
+    }
+    let charge = |cost: f64| match &multiplier {
+        Some(snapshot) => snapshot
+            .cost(cost)
+            .map_err(|err| GatewayError::Internal(err.to_string())),
+        None => Ok(cost),
+    };
+    let fixed = pricing
+        .model_price_per_request
+        .or(pricing.default_price_per_request)
+        .unwrap_or(0.0);
+    let minimum = if pricing.is_free_tier() {
+        0.0
+    } else {
+        charge(aether_billing::quantize_cost(
+            fixed * pricing.rate_multiplier_for_api_format(Some(&format)),
+        ))?
+    };
+    let fixed_only = (minimum > 0.0).then_some(WalletEstimate {
+        amount: minimum,
+        minimum,
+    });
+    let (Some(body), Some(task_type)) = (
+        plan.body.json_body.as_ref(),
+        authorization_task_type(&format, Some(report)),
+    ) else {
+        return Ok(fixed_only);
+    };
+    let Some(input_bytes) = request_input_bytes(&format, body, Some(admission)) else {
+        return Ok(fixed_only);
+    };
+    let output_tokens = max_output_tokens_from_request(body)
+        .unwrap_or(if task_type == "chat" {
+            WALLET_DEFAULT_OUTPUT_TOKENS
+        } else {
+            0
+        })
+        .saturating_mul(output_choice_count_upper_bound(&format, body))
+        .min(WALLET_MAX_OUTPUT_TOKENS);
+    // Price the estimated context as ordinary input. Cache hits and writes
+    // are known at settlement, and plan limits still check all cache scenarios.
+    let mut usage = aether_billing::BillingUsageInput::new(task_type);
+    usage.api_format = Some(format);
+    usage.requested_processing_tier =
+        aether_data_contracts::repository::usage::extract_provider_service_tier_from_body(Some(
+            body,
+        ));
+    usage.input_tokens = (input_bytes / 4).min(WALLET_MAX_INPUT_TOKENS);
+    usage.output_tokens = output_tokens as i64;
+    let result = aether_billing::BillingService::new()
+        .calculate(&pricing, &usage)
+        .map_err(|err| GatewayError::Internal(err.to_string()))?;
+    if result.cost_result.status != aether_billing::BillingSnapshotStatus::Complete
+        || !result.actual_total_cost.is_finite()
+        || result.actual_total_cost < 0.0
+    {
+        return Ok(fixed_only);
+    }
+    Ok(Some(WalletEstimate {
+        amount: charge(result.actual_total_cost)?.max(minimum),
+        minimum,
+    }))
+}
+
+pub(crate) async fn reserve_wallet_hold(
+    state: &AppState,
+    decision: &GatewayControlDecision,
+    plan: &aether_contracts::ExecutionPlan,
+    report: &mut Option<serde_json::Value>,
+) -> Result<Option<WalletHold>, GatewayError> {
+    use aether_data_contracts::repository::billing::nonnegative_usd_to_usage_policy_cost_units as units;
+    use aether_runtime_state::{WalletHoldChange, WALLET_HOLD_TTL_SECONDS};
+    let Some(auth) = decision.auth_context.as_ref() else {
+        return Ok(None);
+    };
+    let Some(context) = wallet_admission(state, report.as_ref()) else {
+        return Ok(None);
+    };
+    if auth.api_key_is_standalone {
+        return Ok(None);
+    }
+    let wallet_only = context["plan_wallet_fallback"] == true;
+    // A preceding settlement may have cleared a hold since the cached admission check.
+    let Some(capacity) = balance_capacity_usd(state, auth, wallet_only, true).await? else {
+        return Ok(None);
+    };
+    let estimate = if capacity.has_daily_quota {
+        estimate_execution_plan_cost_upper_bound_usd(state, plan, report.as_ref())
+            .await?
+            .map(|amount| WalletEstimate {
+                amount,
+                minimum: amount,
+            })
+    } else {
+        wallet_estimate_usd(plan, context)?
+    };
+    if estimate.is_some_and(|cost| cost.amount == 0.0) {
+        return Ok(None);
+    }
+    if capacity.available_usd <= 0.0
+        || estimate.is_some_and(|cost| cost.minimum > capacity.available_usd)
+    {
+        return Err(GatewayError::Client {
+            status: http::StatusCode::PAYMENT_REQUIRED,
+            message: "可用余额不足".into(),
+        });
+    }
+    let Some(estimate) = estimate else {
+        return Ok(None);
+    };
+    let amount = units(estimate.amount)
+        .ok_or_else(|| GatewayError::Internal("invalid wallet estimate".into()))?;
+    if amount == 0 {
+        return Ok(None);
+    }
+    let user = auth.user_id.clone();
+    let token = uuid::Uuid::new_v4().to_string();
+    let runtime = state.runtime_state.clone();
+    let available = units(capacity.available_usd)
+        .ok_or_else(|| GatewayError::Internal("invalid wallet capacity".into()))?;
+    let change = if estimate.minimum == estimate.amount {
+        WalletHoldChange::Reserve { amount, available }
+    } else {
+        WalletHoldChange::ReserveEstimate { amount, available }
+    };
+    let allowed = runtime
+        .update_wallet_hold(&user, &token, change)
+        .await
+        .map_err(|e| GatewayError::Internal(e.to_string()))?;
+    if !allowed {
+        return Err(GatewayError::Client {
+            status: http::StatusCode::PAYMENT_REQUIRED,
+            message: "余额已被其他在途请求占用，请稍后重试".into(),
+        });
+    }
+    if let Some(report) = report.as_mut() {
+        report["billing_admission"]["wallet_hold"] = serde_json::json!(token);
+    }
+    let renew_runtime = runtime.clone();
+    let renew_user = user.clone();
+    let renew_token = token.clone();
+    let renewal = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(WALLET_HOLD_TTL_SECONDS / 3)).await;
+            match renew_runtime
+                .update_wallet_hold(&renew_user, &renew_token, WalletHoldChange::Renew)
+                .await
+            {
+                Ok(false) => break,
+                Ok(true) => (),
+                Err(error) => tracing::warn!(%error, "wallet hold renewal failed"),
+            }
+        }
+    });
+    Ok(Some(WalletHold {
+        runtime,
+        user,
+        token,
+        renewal,
+        handed_off: false,
+    }))
+}
+
 pub(crate) async fn execution_plan_balance_capacity_rejection(
     state: &AppState,
     decision: &GatewayControlDecision,
@@ -135,12 +432,19 @@ async fn execution_plan_balance_capacity_rejection_inner(
         .and_then(|context| context.get("plan_wallet_fallback"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let Some(available_usd) =
-        available_balance_capacity_usd(state, auth_context, wallet_only).await?
+    let Some(capacity) = balance_capacity_usd(state, auth_context, wallet_only, false).await?
     else {
         validate_execution_plan_pricing_configuration_for_plan(state, plan, report_context).await?;
         return Ok(None);
     };
+    let available_usd = capacity.available_usd;
+    // Only the atomic reservation can tell whether another request is in flight.
+    if !capacity.has_daily_quota
+        && available_usd > 0.0
+        && wallet_admission(state, report_context).is_some()
+    {
+        return Ok(None);
+    }
     match estimate_execution_plan_cost_upper_bound_usd(state, plan, report_context).await? {
         Some(estimated_cost_usd)
             if estimated_cost_usd <= available_usd + DAILY_QUOTA_EPSILON_USD =>
@@ -164,6 +468,9 @@ async fn validate_execution_plan_pricing_configuration_for_plan(
     plan: &aether_contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
 ) -> Result<(), GatewayError> {
+    if report_context.is_some_and(|r| r.pointer("/billing_admission/pricing").is_some()) {
+        return Ok(());
+    }
     let model_id = report_context_string_field(report_context, "model_id");
     let global_model_name = report_context_string_field(report_context, "global_model_name");
     let requested_processing_tier =
@@ -180,14 +487,25 @@ async fn validate_execution_plan_pricing_configuration_for_plan(
     .await
 }
 
-async fn available_balance_capacity_usd(
+#[derive(Debug, PartialEq)]
+struct BalanceCapacity {
+    available_usd: f64,
+    has_daily_quota: bool,
+}
+
+async fn balance_capacity_usd(
     state: &AppState,
     auth_context: &GatewayControlAuthContext,
     wallet_only: bool,
-) -> Result<Option<f64>, GatewayError> {
+    refresh: bool,
+) -> Result<Option<BalanceCapacity>, GatewayError> {
     let quota_started_at = std::time::Instant::now();
     let quota_result = if wallet_only {
         Ok(None)
+    } else if refresh {
+        state
+            .find_user_daily_quota_availability_for_auth_uncached(&auth_context.user_id)
+            .await
     } else {
         state
             .find_user_daily_quota_availability_for_auth(&auth_context.user_id)
@@ -200,13 +518,23 @@ async fn available_balance_capacity_usd(
     let quota = quota_result?.filter(|quota| quota.has_active_daily_quota);
 
     let wallet_started_at = std::time::Instant::now();
-    let wallet_result = state
-        .read_wallet_snapshot_for_auth(
-            &auth_context.user_id,
-            &auth_context.api_key_id,
-            auth_context.api_key_is_standalone,
-        )
-        .await;
+    let wallet_result = if refresh {
+        state
+            .read_wallet_snapshot_for_auth_uncached(
+                &auth_context.user_id,
+                &auth_context.api_key_id,
+                auth_context.api_key_is_standalone,
+            )
+            .await
+    } else {
+        state
+            .read_wallet_snapshot_for_auth(
+                &auth_context.user_id,
+                &auth_context.api_key_id,
+                auth_context.api_key_is_standalone,
+            )
+            .await
+    };
     observe_gateway_stage_ms(
         "auth_capacity_wallet",
         wallet_started_at.elapsed().as_millis() as u64,
@@ -217,19 +545,26 @@ async fn available_balance_capacity_usd(
             .as_ref()
             .is_some_and(|wallet| wallet.status.eq_ignore_ascii_case("active"))
     {
-        return Ok(Some(0.0));
+        return Ok(Some(BalanceCapacity {
+            available_usd: 0.0,
+            has_daily_quota: false,
+        }));
     }
     let wallet_available_usd = wallet.as_ref().and_then(wallet_finite_available_usd);
     let wallet_is_unlimited = wallet
         .as_ref()
         .is_some_and(|wallet| wallet.limit_mode.eq_ignore_ascii_case("unlimited"));
-    Ok(match quota.as_ref() {
+    let available = match quota.as_ref() {
         Some(_) if wallet_is_unlimited => None,
         Some(quota) if !quota.allow_wallet_overage => Some(quota.remaining_usd.max(0.0)),
         Some(quota) => Some(quota.remaining_usd.max(0.0) + wallet_available_usd.unwrap_or(0.0)),
         None if wallet_is_unlimited => None,
         None => wallet_available_usd,
-    })
+    };
+    Ok(available.map(|available_usd| BalanceCapacity {
+        available_usd,
+        has_daily_quota: quota.is_some(),
+    }))
 }
 
 fn wallet_finite_available_usd(
@@ -318,19 +653,12 @@ async fn estimate_execution_plan_cost_upper_bound_usd_inner(
         .await?;
         return Ok(None);
     };
-    if !openai_request_input_is_self_contained(&api_format, body_json) {
-        validate_execution_plan_pricing_for_unavailable_estimate(
-            state,
-            plan,
-            model_id,
-            global_model_name,
-            requested_processing_tier.as_deref(),
-        )
-        .await?;
-        return Ok(None);
-    }
-    let input_tokens = json_token_count_upper_bound(body_json);
-    let Ok(input_tokens) = i64::try_from(input_tokens) else {
+    // Hard limits conservatively budget one token per byte, without the wallet cap.
+    let admission = report_context.and_then(|r| r.get("billing_admission"));
+    let Some(input_tokens) = request_input_bytes(&api_format, body_json, admission) else {
+        if report_context.is_some_and(|r| r.get("billing_admission").is_some()) {
+            return Ok(None);
+        }
         validate_execution_plan_pricing_for_unavailable_estimate(
             state,
             plan,
@@ -353,6 +681,26 @@ async fn estimate_execution_plan_cost_upper_bound_usd_inner(
         );
     if model_id.is_none() && global_model_name.is_none() {
         return Ok(None);
+    }
+    if let Some(frozen) = report_context.and_then(|r| r.pointer("/billing_admission/pricing")) {
+        let mut pricing: aether_billing::BillingModelPricingSnapshot =
+            serde_json::from_value(frozen.clone())
+                .map_err(|error| GatewayError::Internal(error.to_string()))?;
+        if use_base_cost {
+            pricing.provider_billing_type = None;
+            pricing.provider_api_key_rate_multipliers = None;
+        }
+        let estimate = aether_billing::BillingAuthorizationEstimateInput {
+            task_type: task_type.into(),
+            api_format: Some(api_format),
+            requested_processing_tier,
+            cache_ttl_minutes,
+            input_tokens,
+            max_output_tokens,
+        };
+        return aether_billing::BillingService::new()
+            .estimate_authorization_cost_upper_bound(&pricing, &estimate)
+            .map_err(|err| GatewayError::Internal(err.to_string()));
     }
     let mut cache_key = execution_plan_cost_upper_bound_cache_key(
         plan,
@@ -552,7 +900,13 @@ async fn validate_execution_plan_pricing_uncached(
         return Ok(());
     };
     aether_billing::BillingModelPricingSnapshot::from(context)
-        .validate_authorization_pricing_configuration(requested_processing_tier)
+        .authorization_candidates_for_format(
+            requested_processing_tier,
+            Some(&crate::ai_serving::normalize_api_format_alias(
+                &plan.provider_api_format,
+            )),
+        )
+        .map(|_| ())
         .map_err(|err| GatewayError::Internal(err.to_string()))
 }
 
@@ -619,7 +973,8 @@ fn execution_plan_pricing_validation_cache_key(
     requested_processing_tier: Option<&str>,
 ) -> String {
     format!(
-        "pricing-validation\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}",
+        "pricing-validation\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}",
+        plan.provider_api_format,
         plan.provider_id,
         plan.key_id,
         model_id.unwrap_or(""),
@@ -660,14 +1015,28 @@ fn report_context_string_field<'a>(
 }
 
 fn max_output_tokens_from_request(value: &serde_json::Value) -> Option<u64> {
-    ["max_tokens", "max_completion_tokens", "max_output_tokens"]
-        .iter()
-        .filter_map(|field| value.get(*field).and_then(serde_json::Value::as_u64))
-        .filter(|value| *value > 0)
-        .max()
+    [
+        "/max_tokens",
+        "/max_completion_tokens",
+        "/max_output_tokens",
+        "/generationConfig/maxOutputTokens",
+        "/generation_config/max_output_tokens",
+    ]
+    .iter()
+    .filter_map(|field| value.pointer(field).and_then(serde_json::Value::as_u64))
+    .filter(|value| *value > 0)
+    .max()
 }
 
 fn output_choice_count_upper_bound(api_format: &str, value: &serde_json::Value) -> u64 {
+    if api_format == "gemini:generate_content" {
+        return value
+            .pointer("/generationConfig/candidateCount")
+            .or_else(|| value.pointer("/generation_config/candidate_count"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1)
+            .max(1);
+    }
     if api_format != "openai:chat" {
         return 1;
     }
@@ -678,16 +1047,24 @@ fn output_choice_count_upper_bound(api_format: &str, value: &serde_json::Value) 
         .unwrap_or(1)
 }
 
-fn openai_request_input_is_self_contained(api_format: &str, value: &serde_json::Value) -> bool {
-    if !api_format.starts_with("openai:") {
+fn request_input_is_self_contained(api_format: &str, value: &serde_json::Value) -> bool {
+    if !api_format.starts_with("openai:")
+        && !matches!(api_format, "claude:messages" | "gemini:generate_content")
+    {
         return false;
     }
     let Some(object) = value.as_object() else {
         return true;
     };
-    if ["previous_response_id", "conversation"]
-        .iter()
-        .any(|key| object.get(*key).is_some_and(has_reference_value))
+    if [
+        "previous_response_id",
+        "conversation",
+        "cachedContent",
+        "cached_content",
+        "container",
+    ]
+    .iter()
+    .any(|key| object.get(*key).is_some_and(has_reference_value))
     {
         return false;
     }
@@ -716,6 +1093,10 @@ fn contains_indirect_request_input(value: &serde_json::Value) -> bool {
                     "url"
                         | "item_reference"
                         | "input_file"
+                        | "image"
+                        | "document"
+                        | "audio"
+                        | "video"
                         | "input_image"
                         | "input_audio"
                         | "image_url"
@@ -731,9 +1112,20 @@ fn contains_indirect_request_input(value: &serde_json::Value) -> bool {
             }) {
                 return true;
             }
-            if ["file_id", "file_uri", "fileUri", "vector_store_ids"]
-                .iter()
-                .any(|key| object.get(*key).is_some_and(has_reference_value))
+            if [
+                "file_id",
+                "file_uri",
+                "fileUri",
+                "vector_store_ids",
+                "inlineData",
+                "inline_data",
+                "fileData",
+                "file_data",
+                "googleSearch",
+                "urlContext",
+            ]
+            .iter()
+            .any(|key| object.get(*key).is_some_and(has_reference_value))
             {
                 return true;
             }
@@ -753,10 +1145,18 @@ fn has_reference_value(value: &serde_json::Value) -> bool {
     }
 }
 
-fn json_token_count_upper_bound(value: &serde_json::Value) -> u64 {
-    serde_json::to_vec(value)
-        .map(|bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX))
-        .unwrap_or(u64::MAX)
+fn request_input_bytes(
+    api_format: &str,
+    body: &serde_json::Value,
+    admission: Option<&serde_json::Value>,
+) -> Option<i64> {
+    if let Some(cached) = admission.and_then(|a| a.get("input_bytes")) {
+        return cached.as_i64();
+    }
+    if !request_input_is_self_contained(api_format, body) {
+        return None;
+    }
+    i64::try_from(aether_usage_runtime::json_serialized_len(body)?).ok()
 }
 
 fn model_directive_base_model_is_allowed_for_request(
@@ -913,10 +1313,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        available_balance_capacity_usd, estimate_execution_plan_cost_upper_bound_usd,
+        balance_capacity_usd, estimate_execution_plan_cost_upper_bound_usd,
         execution_plan_balance_capacity_rejection, execution_plan_cost_upper_bound_cache_key,
-        max_output_tokens_from_request, openai_request_input_is_self_contained,
-        output_choice_count_upper_bound, request_model_local_rejection, GatewayLocalAuthRejection,
+        max_output_tokens_from_request, output_choice_count_upper_bound,
+        request_input_is_self_contained, request_model_local_rejection, GatewayLocalAuthRejection,
     };
     use crate::control::{GatewayControlAuthContext, GatewayControlDecision};
     use crate::data::GatewayDataState;
@@ -1460,7 +1860,7 @@ mod tests {
             .as_ref()
             .expect("decision should include auth context");
 
-        let capacity = available_balance_capacity_usd(&state, auth_context, false)
+        let capacity = balance_capacity_usd(&state, auth_context, false, false)
             .await
             .expect("capacity should resolve");
 
@@ -2432,7 +2832,7 @@ mod tests {
             }],
             "tools": [{"type": "function", "name": "lookup", "parameters": {}}]
         });
-        assert!(openai_request_input_is_self_contained(
+        assert!(request_input_is_self_contained(
             "openai:responses",
             &self_contained
         ));
@@ -2448,14 +2848,153 @@ mod tests {
             json!({"input": [{"file_uri": "https://example.test/file"}]}),
             json!({"input": "search", "tools": [{"type": "file_search", "vector_store_ids": ["vs_123"]}]}),
         ] {
-            assert!(!openai_request_input_is_self_contained(
+            assert!(!request_input_is_self_contained(
                 "openai:responses",
                 &indirect
             ));
         }
-        assert!(!openai_request_input_is_self_contained(
+        assert!(request_input_is_self_contained(
             "claude:messages",
-            &self_contained
+            &json!({"messages": []})
         ));
+        assert!(!request_input_is_self_contained(
+            "gemini:generate_content",
+            &json!({"cachedContent": "cached/123"})
+        ));
+        let gemini = json!({"generationConfig":{"maxOutputTokens":100,"candidateCount":2}});
+        assert_eq!(max_output_tokens_from_request(&gemini), Some(100));
+        assert_eq!(
+            output_choice_count_upper_bound("gemini:generate_content", &gemini),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn wallet_estimate_caps_tokens_without_changing_plan_limits() {
+        let pricing = billing_context_with_pricing(
+            Some(json!({"tiers": [{
+                "up_to": null, "input_price_per_1m": 1.0, "output_price_per_1m": 10.0,
+                "cache_creation_price_per_1m": 1.0, "cache_read_price_per_1m": 0.1
+            }]})),
+            None,
+            None,
+            None,
+        );
+        let state = state_with_quota_and_wallet(quota_availability(5.0, false), pricing.clone());
+        let mut report = billing_report_context();
+        report["billing_admission"] = json!({"pricing": pricing, "input_bytes": 1_200_000});
+        let plan = execution_plan(json!({"messages": [], "n": 2}), "openai:chat");
+        let wallet = super::wallet_estimate_usd(&plan, &report).unwrap().unwrap();
+        assert_eq!(wallet.amount, 0.28192);
+        assert_eq!(
+            estimate_execution_plan_cost_upper_bound_usd(&state, &plan, Some(&report))
+                .await
+                .unwrap(),
+            None
+        );
+
+        let plan = execution_plan(
+            json!({"messages": [], "max_tokens": 100_000, "n": 2}),
+            "openai:chat",
+        );
+        let wallet = super::wallet_estimate_usd(&plan, &report).unwrap().unwrap();
+        assert_eq!(wallet.amount, 1.48);
+        assert_eq!(
+            estimate_execution_plan_cost_upper_bound_usd(&state, &plan, Some(&report))
+                .await
+                .unwrap(),
+            Some(3.2)
+        );
+    }
+
+    #[tokio::test]
+    async fn wallet_prices_ordinary_input_and_default_output_for_responses() {
+        let pricing = billing_context_with_pricing(
+            Some(json!({
+                "tiers": [{
+                    "up_to": null,
+                    "input_price_per_1m": 0.8,
+                    "output_price_per_1m": 4.0,
+                    "cache_creation_price_per_1m": 1.0,
+                    "cache_read_price_per_1m": 0.04
+                }],
+                "processing_tiers": {"priority": {"price_multiplier": 1.0}}
+            })),
+            None,
+            None,
+            None,
+        );
+        let mut body = json!({"model": "gpt-6.2-sol", "service_tier": "priority", "stream": true, "input": ""});
+        let overhead = serde_json::to_vec(&body).unwrap().len();
+        body["input"] = json!("a".repeat(213_397 - overhead));
+        let plan = execution_plan(body, "openai:responses");
+        let state = state_with_quota_and_wallet(quota_availability(5.0, false), pricing);
+        let mut report = Some(billing_report_context());
+        super::prepare_billing_admission(&state, &plan, &mut report)
+            .await
+            .unwrap();
+        let report = report.unwrap();
+        assert_eq!(report["billing_admission"]["input_bytes"], 213_397);
+        let estimate = super::wallet_estimate_usd(&plan, &report).unwrap().unwrap();
+        assert_eq!(estimate.amount, 0.0590632);
+        assert_eq!(estimate.minimum, 0.0);
+        use aether_data_contracts::repository::billing::nonnegative_usd_to_usage_policy_cost_units as units;
+        let hold = aether_runtime_state::WalletHoldChange::ReserveEstimate {
+            amount: units(estimate.amount).unwrap(),
+            available: units(0.20).unwrap(),
+        };
+        for (token, allowed) in [("a", true), ("b", true), ("c", true), ("d", false)] {
+            assert_eq!(
+                state
+                    .runtime_state
+                    .update_wallet_hold("user-1", token, hold)
+                    .await
+                    .unwrap(),
+                allowed
+            );
+        }
+    }
+
+    #[test]
+    fn wallet_uses_body_bytes_and_preserves_fixed_charges_for_legacy_admissions() {
+        let mut pricing = billing_context_with_pricing(
+            Some(json!({"tiers": [{
+                "up_to": null, "input_price_per_1m": 1.0, "output_price_per_1m": 0.0,
+                "cache_creation_price_per_1m": 1.0, "cache_read_price_per_1m": 0.1
+            }]})),
+            None,
+            None,
+            None,
+        );
+        pricing.default_price_per_request = Some(0.2);
+        pricing.model_price_per_request = Some(0.05);
+        let mut report = billing_report_context();
+        report["billing_admission"] = json!({"pricing": pricing, "input_tokens": null});
+        report["routing_group_billing_multiplier"] = json!(2.0);
+        let body = json!({"model":"gpt-5", "input":"hello"});
+        let tokens = serde_json::to_vec(&body).unwrap().len() / 4;
+        let plan = execution_plan(body, "openai:responses");
+        let wallet = super::wallet_estimate_usd(&plan, &report).unwrap().unwrap();
+        assert_eq!(wallet.minimum, 0.1);
+        assert!((wallet.amount - (0.1 + tokens as f64 * 0.000002)).abs() < 1e-9);
+        let plan = execution_plan(json!({"previous_response_id":"resp_1"}), "openai:responses");
+        let wallet = super::wallet_estimate_usd(&plan, &report).unwrap().unwrap();
+        assert_eq!(wallet.amount, wallet.minimum);
+        assert_eq!(wallet.minimum, 0.1);
+        report["billing_admission"]["pricing"]["model_price_per_request"] = json!(0.0);
+        assert_eq!(super::wallet_estimate_usd(&plan, &report).unwrap(), None);
+    }
+
+    #[test]
+    fn input_size_counts_utf8_and_json_escaping_across_protocols() {
+        let body = json!({"model": "gpt-5", "input": "中文\n\"quoted\""});
+        let bytes = serde_json::to_vec(&body).unwrap().len() as i64;
+        for format in [
+            "openai:responses",
+            "claude:messages",
+            "gemini:generate_content",
+        ] {
+            assert_eq!(super::request_input_bytes(format, &body, None), Some(bytes));
+        }
     }
 }

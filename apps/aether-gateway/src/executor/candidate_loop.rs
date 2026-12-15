@@ -334,12 +334,13 @@ where
             self.transfer_tracker.uses_wallet_fallback(),
         )
         .await?;
+        let mut report_context = report_context;
         let balance_response = execution_plan_balance_capacity_response(
             self.state,
             self.trace_id,
             self.decision,
             plan,
-            report_context.as_ref(),
+            &mut report_context,
         )
         .await;
         let balance_response = match balance_response {
@@ -400,6 +401,29 @@ where
             self.transfer_tracker.uses_wallet_fallback(),
         )
         .await?;
+        let mut report_context = report_context;
+        let mut wallet_hold = match crate::control::reserve_wallet_hold(
+            self.state,
+            self.decision,
+            plan,
+            &mut report_context,
+        )
+        .await
+        {
+            Ok(hold) => hold,
+            Err(error) => {
+                release_plan_usage_policy_cost_best_effort(
+                    self.state,
+                    self.decision,
+                    plan,
+                    self.transfer_tracker,
+                    "wallet_hold_denied",
+                )
+                .await;
+                mark_unused_local_candidate(self.state, plan, report_context.as_ref()).await;
+                return Err(error);
+            }
+        };
         let upstream_execution_gate_held_started_at = std::time::Instant::now();
         let deferred_report_context = report_context.clone();
         let execution = execute_execution_runtime_sync_with_retry_scope(
@@ -436,6 +460,7 @@ where
         let mut execution = execution;
         match &mut execution {
             AiAttemptExecutionOutcome::Responded(response) => {
+                hand_off_wallet_hold(response, plan.stream, wallet_hold.take());
                 attach_redaction_execution_candidate(response, plan.candidate_id.as_deref());
             }
             AiAttemptExecutionOutcome::Retry {
@@ -457,6 +482,9 @@ where
                 fallback_response: None,
                 ..
             } => {}
+        }
+        if let Some(hold) = wallet_hold {
+            hold.release().await;
         }
         Ok(execution)
     }
@@ -1395,12 +1423,13 @@ where
             candidate_index = candidate_index.as_str(),
             "candidate loop attempting stream execution candidate"
         );
+        let mut report_context = report_context;
         let balance_response = execution_plan_balance_capacity_response(
             self.state,
             self.trace_id,
             self.decision,
             plan,
-            report_context.as_ref(),
+            &mut report_context,
         )
         .await;
         let balance_response = match balance_response {
@@ -1447,6 +1476,29 @@ where
             self.transfer_tracker.uses_wallet_fallback(),
         )
         .await?;
+        let mut report_context = report_context;
+        let mut wallet_hold = match crate::control::reserve_wallet_hold(
+            self.state,
+            self.decision,
+            plan,
+            &mut report_context,
+        )
+        .await
+        {
+            Ok(hold) => hold,
+            Err(error) => {
+                release_plan_usage_policy_cost_best_effort(
+                    self.state,
+                    self.decision,
+                    plan,
+                    self.transfer_tracker,
+                    "wallet_hold_denied",
+                )
+                .await;
+                mark_unused_local_candidate(self.state, plan, report_context.as_ref()).await;
+                return Err(error);
+            }
+        };
         let watchdog_report_context_owned = report_context.clone();
         let watchdog_report_context = watchdog_report_context_owned.as_ref();
         let execution_state = self.state.clone();
@@ -1522,6 +1574,7 @@ where
         };
         match &mut execution {
             AiAttemptExecutionOutcome::Responded(response) => {
+                hand_off_wallet_hold(response, plan.stream, wallet_hold.take());
                 attach_redaction_execution_candidate(response, plan.candidate_id.as_deref());
             }
             AiAttemptExecutionOutcome::Retry {
@@ -1543,6 +1596,9 @@ where
                 fallback_response: None,
                 ..
             } => {}
+        }
+        if let Some(hold) = wallet_hold {
+            hold.release().await;
         }
         Ok(execution)
     }
@@ -1633,13 +1689,36 @@ fn attach_plan_usage_reservation_token(
     }
 }
 
+fn hand_off_wallet_hold(
+    response: &mut Response<Body>,
+    streaming: bool,
+    hold: Option<crate::control::WalletHold>,
+) {
+    use http_body_util::BodyExt;
+    let Some(mut hold) = hold else { return };
+    hold.hand_off();
+    if streaming {
+        // Keep renewing through the last frame, including any HTTP trailers.
+        let body = std::mem::replace(response.body_mut(), Body::empty());
+        *response.body_mut() = Body::new(body.map_frame(move |frame| {
+            let _keep_alive = &hold;
+            frame
+        }));
+    }
+}
+
 async fn execution_plan_balance_capacity_response(
     state: &AppState,
     trace_id: &str,
     decision: &GatewayControlDecision,
     plan: &aether_contracts::ExecutionPlan,
-    report_context: Option<&serde_json::Value>,
+    report_context: &mut Option<serde_json::Value>,
 ) -> Result<Option<Response<Body>>, GatewayError> {
+    if let Err(err) = crate::control::prepare_billing_admission(state, plan, report_context).await {
+        mark_unused_local_candidate(state, plan, report_context.as_ref()).await;
+        return Err(err);
+    }
+    let report_context = report_context.as_ref();
     let rejection = match crate::control::execution_plan_balance_capacity_rejection(
         state,
         decision,

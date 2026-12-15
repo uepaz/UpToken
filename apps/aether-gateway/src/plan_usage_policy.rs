@@ -408,12 +408,24 @@ async fn reserve_plan_usage_policy_cost_with_policy(
     let estimated_cost_usd =
         crate::control::estimate_execution_plan_cost_upper_bound_usd(state, plan, report_context)
             .await?
-            .ok_or_else(|| {
-                GatewayError::Internal(
-            "a hard plan cost limit is active, but this request cost cannot be estimated safely"
-                .to_string(),
-        )
+            .ok_or_else(|| GatewayError::Client {
+                status: http::StatusCode::UNPROCESSABLE_ENTITY,
+                message:
+                    "套餐启用了金额硬上限，无法确定本次费用。请设置最大输出并使用完整的文本输入。"
+                        .into(),
             })?;
+    let format = crate::ai_serving::normalize_api_format_alias(&plan.provider_api_format);
+    if estimated_cost_usd > 0.0
+        && matches!(
+            format.as_str(),
+            "claude:messages" | "gemini:generate_content"
+        )
+    {
+        return Err(GatewayError::Client {
+            status: http::StatusCode::UNPROCESSABLE_ENTITY,
+            message: "套餐启用了金额硬上限，当前渠道仅支持近似估算，无法确定费用上界。".into(),
+        });
+    }
     let reserved_cost_units = nonnegative_usd_to_usage_policy_cost_units(estimated_cost_usd)
         .ok_or_else(|| {
             GatewayError::Internal(

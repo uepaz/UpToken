@@ -127,8 +127,37 @@ pub enum UsageTerminalState {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Default)]
+struct AdmissionFacts {
+    pricing: Option<Box<aether_data_contracts::repository::billing::StoredBillingModelContext>>,
+    pricing_at_ms: Option<u64>,
+    wallet_hold: Option<String>,
+}
+
+impl AdmissionFacts {
+    fn from_plan(plan: &ExecutionPlan, context: Option<&Map<String, Value>>) -> Self {
+        let Some(admission) = context.and_then(|c| c.get("billing_admission")) else {
+            return Self::default();
+        };
+        if admission["request_id"] != plan.request_id
+            || admission["provider_id"] != plan.provider_id
+            || admission["key_id"] != plan.key_id
+        {
+            return Self::default();
+        }
+        Self {
+            pricing: admission
+                .get("pricing")
+                .and_then(|value| serde_json::from_value(value.clone()).ok()),
+            pricing_at_ms: admission["pricing_at_ms"].as_u64(),
+            wallet_hold: admission["wallet_hold"].as_str().map(str::to_owned),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TerminalUsageContextSeed {
+    admission: AdmissionFacts,
     token_measurement_source: &'static str,
     pub client_contract: String,
     pub provider_contract: String,
@@ -226,6 +255,7 @@ impl StreamTerminalUsagePayloadSeed {
 
 #[derive(Debug, Clone)]
 pub struct TerminalUsageSeed {
+    admission: AdmissionFacts,
     token_measurement_source: &'static str,
     pub terminal_state: UsageTerminalState,
     pub client_contract: String,
@@ -687,6 +717,7 @@ fn build_terminal_usage_event_from_seed_impl(
     trusted_request_metadata: bool,
 ) -> Result<UsageEvent, DataLayerError> {
     let TerminalUsageSeed {
+        admission,
         token_measurement_source,
         terminal_state,
         client_contract,
@@ -794,6 +825,9 @@ fn build_terminal_usage_event_from_seed_impl(
     );
 
     let mut data = UsageEventData {
+        admission_pricing: admission.pricing,
+        pricing_at_ms: admission.pricing_at_ms,
+        wallet_hold: admission.wallet_hold,
         user_id,
         api_key_id,
         username,
@@ -923,6 +957,7 @@ pub fn build_terminal_usage_context_seed(
     );
 
     TerminalUsageContextSeed {
+        admission: AdmissionFacts::from_plan(plan, context),
         token_measurement_source: match context_value_ref(context, "usage_token_source")
             .and_then(Value::as_str)
         {
@@ -1182,6 +1217,7 @@ pub fn build_sync_terminal_usage_seed(
     );
 
     TerminalUsageSeed {
+        admission: context_seed.admission,
         token_measurement_source,
         terminal_state,
         client_contract: context_seed.client_contract,
@@ -1383,6 +1419,7 @@ pub fn build_stream_terminal_usage_seed(
     );
 
     TerminalUsageSeed {
+        admission: context_seed.admission,
         token_measurement_source: context_seed.token_measurement_source,
         terminal_state,
         client_contract: context_seed.client_contract,
@@ -1948,7 +1985,11 @@ fn build_usage_event_data_seed_with_detail(
             plan.body.body_bytes_b64.as_deref(),
         ),
     );
+    let admission = AdmissionFacts::from_plan(plan, context);
     sanitize_usage_event_data(UsageEventData {
+        admission_pricing: admission.pricing,
+        pricing_at_ms: admission.pricing_at_ms,
+        wallet_hold: admission.wallet_hold,
         user_id: context_string(context, "user_id"),
         api_key_id: context_string(context, "api_key_id"),
         username: context_string(context, "username"),
@@ -7537,6 +7578,7 @@ mod tests {
     #[test]
     fn manual_terminal_seed_event_builder_sanitizes_metadata_but_preserves_headers_and_bodies() {
         let event = build_terminal_usage_event_from_seed(TerminalUsageSeed {
+            admission: Default::default(),
             token_measurement_source: "reported",
             terminal_state: UsageTerminalState::Completed,
             client_contract: "openai:chat".to_string(),

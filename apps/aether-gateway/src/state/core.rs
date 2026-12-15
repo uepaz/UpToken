@@ -186,11 +186,8 @@ impl AppState {
             .map_err(|err| format!("{err:?}"))
     }
 
-    fn usage_worker_queue_for(
-        runtime_state: &Arc<RuntimeState>,
-    ) -> Option<Arc<dyn RuntimeQueueStore>> {
-        let queue: Arc<dyn RuntimeQueueStore> = runtime_state.clone();
-        Some(queue)
+    fn usage_worker_queue_for(runtime_state: &Arc<RuntimeState>) -> Option<Arc<RuntimeState>> {
+        Some(runtime_state.clone())
     }
 
     fn spawn_scheduler_affinity_runtime_write(

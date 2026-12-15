@@ -21,7 +21,7 @@ pub mod write;
 
 pub use body_capture::{
     apply_usage_body_capture_policy_to_event, apply_usage_body_capture_policy_to_record,
-    UsageBodyCaptureEngine,
+    json_serialized_len, UsageBodyCaptureEngine,
 };
 pub use config::UsageRuntimeConfig;
 pub use event::{now_ms, UsageEvent, UsageEventData, UsageEventType, USAGE_EVENT_VERSION};

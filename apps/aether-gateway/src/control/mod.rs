@@ -9,12 +9,12 @@ mod route;
 
 pub(crate) use auth::{
     estimate_execution_plan_cost_upper_bound_usd, execution_plan_balance_capacity_rejection,
-    extract_requested_model, refresh_execution_runtime_auth_context,
+    extract_requested_model, prepare_billing_admission, refresh_execution_runtime_auth_context,
     refresh_execution_runtime_auth_context_with_snapshot, request_model_local_rejection,
-    resolve_execution_runtime_auth_context, resolve_local_admin_session_principal,
-    should_buffer_request_for_local_auth, trusted_auth_local_rejection,
-    GatewayAdminPrincipalContext, GatewayControlAuthContext, GatewayCredentialCarrier,
-    GatewayLocalAuthRejection,
+    reserve_wallet_hold, resolve_execution_runtime_auth_context,
+    resolve_local_admin_session_principal, should_buffer_request_for_local_auth,
+    trusted_auth_local_rejection, GatewayAdminPrincipalContext, GatewayControlAuthContext,
+    GatewayCredentialCarrier, GatewayLocalAuthRejection, WalletHold,
 };
 pub(crate) use execute::{allows_control_execute_emergency, maybe_execute_via_control};
 pub(crate) use management_token_permissions::{
