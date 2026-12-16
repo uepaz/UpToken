@@ -17,6 +17,7 @@ use super::{
     handle_users_me_model_capabilities_get, handle_users_me_model_capabilities_put,
     handle_users_me_password_patch, handle_users_me_preferences_get,
     handle_users_me_preferences_put, handle_users_me_providers_get, handle_users_me_referral_get,
+    handle_users_me_referral_invites_get, handle_users_me_referral_rewards_get,
     handle_users_me_routing_groups_get, handle_users_me_sessions_get,
     handle_users_me_update_session, handle_users_me_usage_active_get, handle_users_me_usage_get,
     handle_users_me_usage_heatmap_get, handle_users_me_usage_interval_timeline_get,
@@ -241,6 +242,16 @@ pub(crate) async fn maybe_build_local_users_me_response(
         }
         Some("referral") if request_context.request_path == "/api/users/me/referral" => {
             Some(handle_users_me_referral_get(state, request_context, headers).await)
+        }
+        Some("referral_invites")
+            if request_context.request_path == "/api/users/me/referral/invites" =>
+        {
+            Some(handle_users_me_referral_invites_get(state, request_context, headers).await)
+        }
+        Some("referral_rewards")
+            if request_context.request_path == "/api/users/me/referral/rewards" =>
+        {
+            Some(handle_users_me_referral_rewards_get(state, request_context, headers).await)
         }
         Some("available_models")
             if request_context.request_path == "/api/users/me/available-models" =>

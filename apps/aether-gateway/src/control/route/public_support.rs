@@ -618,6 +618,8 @@ pub(super) fn classify_public_support_route(
                 | "/api/users/me/endpoint-status"
                 | "/api/users/me/preferences"
                 | "/api/users/me/referral"
+                | "/api/users/me/referral/invites"
+                | "/api/users/me/referral/rewards"
                 | "/api/users/me/model-capabilities"
         )
     {
@@ -636,6 +638,8 @@ pub(super) fn classify_public_support_route(
             "/api/users/me/endpoint-status" => "endpoint_status",
             "/api/users/me/preferences" => "preferences",
             "/api/users/me/referral" => "referral",
+            "/api/users/me/referral/invites" => "referral_invites",
+            "/api/users/me/referral/rewards" => "referral_rewards",
             "/api/users/me/model-capabilities" => "model_capabilities",
             _ => "detail",
         };

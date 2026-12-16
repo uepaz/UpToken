@@ -28,6 +28,8 @@ pub use referrals::{
     ReferralReconciliationSummary, ReferralRefundPreview, ReferralRelationshipListQuery,
     ReferralRelationshipRecord, ReferralReversalSummary, ReferralRewardConfig,
     ReferralRewardDetail, ReferralRewardListQuery, ReferralRewardRecord, ReferralUserDashboard,
+    UserReferralInviteItem, UserReferralInviteQuery, UserReferralRewardItem,
+    UserReferralRewardQuery,
 };
 pub use transactions::DataTransactionBackends;
 pub use write::DataWriteRepositories;

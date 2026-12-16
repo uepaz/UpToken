@@ -160,6 +160,50 @@ pub struct ReferralRewardListQuery {
     pub offset: usize,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UserReferralInviteQuery {
+    pub search: Option<String>,
+    pub first_paid: Option<bool>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UserReferralInviteItem {
+    pub id: String,
+    pub invitee_username: Option<String>,
+    pub invitee_email_masked: Option<String>,
+    pub first_paid: bool,
+    pub first_paid_at_unix_secs: Option<u64>,
+    pub created_at_unix_secs: u64,
+    pub paid_reward_usd: f64,
+    pub pending_reward_usd: f64,
+    pub reversed_reward_usd: f64,
+    pub reward_count: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UserReferralRewardQuery {
+    pub search: Option<String>,
+    pub referral_id: Option<String>,
+    pub status: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UserReferralRewardItem {
+    pub id: String,
+    pub referral_id: String,
+    pub invitee_username: Option<String>,
+    pub reward_type: String,
+    pub order_amount_usd: Option<f64>,
+    pub amount_usd: f64,
+    pub reversed_amount_usd: f64,
+    pub status: String,
+    pub created_at_unix_secs: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReferralMutationStatus {
     Applied,
@@ -345,6 +389,38 @@ fn referral_stats_amount(value: f64) -> f64 {
 
 fn referral_stats_count(value: i64) -> u64 {
     value.max(0) as u64
+}
+
+pub(crate) fn mask_referral_email(email: Option<&str>) -> Option<String> {
+    let trimmed = email.map(str::trim).filter(|value| !value.is_empty())?;
+    let (local, domain) = trimmed.split_once('@')?;
+    let local = local.trim();
+    let domain = domain.trim();
+    let local_first = local.chars().next()?;
+    if domain.is_empty() || domain.contains('@') {
+        return None;
+    }
+    let masked_domain = if let Some((host, tld)) = domain.rsplit_once('.') {
+        let host = host.trim();
+        let tld = tld.trim();
+        let host_first = host.chars().next()?;
+        if tld.is_empty() {
+            return None;
+        }
+        format!("{host_first}***.{tld}")
+    } else {
+        let domain_first = domain.chars().next()?;
+        format!("{domain_first}***")
+    };
+    Some(format!("{local_first}***@{masked_domain}"))
+}
+
+pub(crate) fn normalize_user_reward_status(status: &str) -> &'static str {
+    match status {
+        "applied" => "applied",
+        "reversed" => "reversed",
+        _ => "pending",
+    }
 }
 
 fn normalize_referral_code(value: &str) -> Option<String> {
@@ -679,6 +755,245 @@ WHERE id = $1
             pending_reward_usd: stats.pending_reward_usd,
             reversed_reward_usd: stats.reversed_reward_usd,
         }))
+    }
+
+    pub async fn list_user_referral_invites(
+        &self,
+        inviter_user_id: &str,
+        query: UserReferralInviteQuery,
+    ) -> Result<Option<(Vec<UserReferralInviteItem>, u64)>, DataLayerError> {
+        let Some(backends) = self.backends.as_ref() else {
+            return Ok(None);
+        };
+        let search_pattern = referral_like_pattern(query.search.as_deref());
+        let first_paid = query
+            .first_paid
+            .map(|value| i64::from(value as u8))
+            .unwrap_or(-1);
+        let (limit, offset) = referral_page_bounds(query.limit.clamp(1, 100), query.offset);
+
+        #[cfg(feature = "postgres")]
+        if let Some(backend) = backends.postgres() {
+            let pool = backend.pool_clone();
+            let count = sqlx::query(
+                r#"
+SELECT COUNT(*) AS total
+FROM user_referrals r
+LEFT JOIN users invitee ON invitee.id = r.invitee_user_id
+WHERE r.inviter_user_id = $1
+  AND ($2 = '' OR invitee.username ILIKE $2 ESCAPE '!')
+  AND ($3 < 0 OR ($3 = 1 AND r.first_paid_order_id IS NOT NULL) OR ($3 = 0 AND r.first_paid_order_id IS NULL))
+"#,
+            )
+            .bind(inviter_user_id)
+            .bind(&search_pattern)
+            .bind(first_paid)
+            .fetch_one(&pool)
+            .await
+            .map_err(DataLayerError::postgres)?;
+            let total = referral_stats_count(
+                count
+                    .try_get::<i64, _>("total")
+                    .map_err(DataLayerError::postgres)?,
+            );
+
+            let rows = sqlx::query(
+                r#"
+SELECT
+  r.id,
+  invitee.username AS invitee_username,
+  invitee.email AS invitee_email,
+  (r.first_paid_order_id IS NOT NULL) AS first_paid,
+  EXTRACT(EPOCH FROM r.first_paid_at)::BIGINT AS first_paid_at_unix_secs,
+  EXTRACT(EPOCH FROM r.created_at)::BIGINT AS created_at_unix_secs,
+  CAST(COALESCE(agg.paid_reward_usd, 0) AS DOUBLE PRECISION) AS paid_reward_usd,
+  CAST(COALESCE(agg.pending_reward_usd, 0) AS DOUBLE PRECISION) AS pending_reward_usd,
+  CAST(COALESCE(agg.reversed_reward_usd, 0) AS DOUBLE PRECISION) AS reversed_reward_usd,
+  COALESCE(agg.reward_count, 0) AS reward_count
+FROM user_referrals r
+LEFT JOIN users invitee ON invitee.id = r.invitee_user_id
+LEFT JOIN (
+  SELECT
+    referral_id,
+    SUM(CASE WHEN status = 'applied' AND amount_usd > 0 THEN amount_usd ELSE 0 END) AS paid_reward_usd,
+    SUM(CASE WHEN status IN ('pending', 'failed', 'applying') AND amount_usd > 0 THEN amount_usd ELSE 0 END) AS pending_reward_usd,
+    SUM(CASE WHEN reversed_amount_usd > 0 THEN reversed_amount_usd ELSE 0 END) AS reversed_reward_usd,
+    COUNT(*) FILTER (WHERE status <> 'voided') AS reward_count
+  FROM referral_rewards
+  WHERE inviter_user_id = $1
+  GROUP BY referral_id
+) agg ON agg.referral_id = r.id
+WHERE r.inviter_user_id = $1
+  AND ($2 = '' OR invitee.username ILIKE $2 ESCAPE '!')
+  AND ($3 < 0 OR ($3 = 1 AND r.first_paid_order_id IS NOT NULL) OR ($3 = 0 AND r.first_paid_order_id IS NULL))
+ORDER BY r.created_at DESC, r.id DESC
+LIMIT $4 OFFSET $5
+"#,
+            )
+            .bind(inviter_user_id)
+            .bind(&search_pattern)
+            .bind(first_paid)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&pool)
+            .await
+            .map_err(DataLayerError::postgres)?;
+
+            let mut items = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let invitee_email = row_optional_string!(row, "invitee_email");
+                items.push(UserReferralInviteItem {
+                    id: row_string!(row, "id"),
+                    invitee_username: row_optional_string!(row, "invitee_username"),
+                    invitee_email_masked: mask_referral_email(invitee_email.as_deref()),
+                    first_paid: row
+                        .try_get::<bool, _>("first_paid")
+                        .map_err(DataLayerError::postgres)?,
+                    first_paid_at_unix_secs: row_optional_unix_secs(
+                        row,
+                        "first_paid_at_unix_secs",
+                    )?,
+                    created_at_unix_secs: row_unix_secs(row, "created_at_unix_secs")?,
+                    paid_reward_usd: referral_stats_amount(row_f64!(row, "paid_reward_usd")),
+                    pending_reward_usd: referral_stats_amount(row_f64!(row, "pending_reward_usd")),
+                    reversed_reward_usd: referral_stats_amount(row_f64!(
+                        row,
+                        "reversed_reward_usd"
+                    )),
+                    reward_count: referral_stats_count(
+                        row.try_get::<i64, _>("reward_count")
+                            .map_err(DataLayerError::postgres)?,
+                    ),
+                });
+            }
+            return Ok(Some((items, total)));
+        }
+
+        Ok(None)
+    }
+
+    pub async fn list_user_referral_rewards(
+        &self,
+        inviter_user_id: &str,
+        query: UserReferralRewardQuery,
+    ) -> Result<Option<(Vec<UserReferralRewardItem>, u64)>, DataLayerError> {
+        let Some(backends) = self.backends.as_ref() else {
+            return Ok(None);
+        };
+        let search_pattern = referral_like_pattern(query.search.as_deref());
+        let referral_id = query
+            .referral_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        let status_filter = query
+            .status
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .filter(|value| matches!(value.as_str(), "applied" | "pending" | "reversed"))
+            .unwrap_or_default();
+        let (limit, offset) = referral_page_bounds(query.limit.clamp(1, 100), query.offset);
+
+        #[cfg(feature = "postgres")]
+        if let Some(backend) = backends.postgres() {
+            let pool = backend.pool_clone();
+            let count = sqlx::query(
+                r#"
+SELECT COUNT(*) AS total
+FROM referral_rewards rw
+LEFT JOIN users invitee ON invitee.id = rw.invitee_user_id
+WHERE rw.inviter_user_id = $1
+  AND rw.status <> 'voided'
+  AND ($2 = '' OR invitee.username ILIKE $2 ESCAPE '!')
+  AND ($3::TEXT IS NULL OR rw.referral_id = $3)
+  AND (
+    $4 = ''
+    OR ($4 = 'applied' AND rw.status = 'applied')
+    OR ($4 = 'pending' AND rw.status IN ('pending', 'failed', 'applying'))
+    OR ($4 = 'reversed' AND (rw.status = 'reversed' OR rw.reversed_amount_usd > 0))
+  )
+"#,
+            )
+            .bind(inviter_user_id)
+            .bind(&search_pattern)
+            .bind(&referral_id)
+            .bind(&status_filter)
+            .fetch_one(&pool)
+            .await
+            .map_err(DataLayerError::postgres)?;
+            let total = referral_stats_count(
+                count
+                    .try_get::<i64, _>("total")
+                    .map_err(DataLayerError::postgres)?,
+            );
+
+            let rows = sqlx::query(
+                r#"
+SELECT
+  rw.id,
+  rw.referral_id,
+  invitee.username AS invitee_username,
+  rw.reward_type,
+  CAST(po.amount_usd AS DOUBLE PRECISION) AS order_amount_usd,
+  CAST(rw.amount_usd AS DOUBLE PRECISION) AS amount_usd,
+  CAST(rw.reversed_amount_usd AS DOUBLE PRECISION) AS reversed_amount_usd,
+  rw.status,
+  EXTRACT(EPOCH FROM rw.created_at)::BIGINT AS created_at_unix_secs
+FROM referral_rewards rw
+LEFT JOIN users invitee ON invitee.id = rw.invitee_user_id
+LEFT JOIN payment_orders po ON po.id = rw.source_order_id
+WHERE rw.inviter_user_id = $1
+  AND rw.status <> 'voided'
+  AND ($2 = '' OR invitee.username ILIKE $2 ESCAPE '!')
+  AND ($3::TEXT IS NULL OR rw.referral_id = $3)
+  AND (
+    $4 = ''
+    OR ($4 = 'applied' AND rw.status = 'applied')
+    OR ($4 = 'pending' AND rw.status IN ('pending', 'failed', 'applying'))
+    OR ($4 = 'reversed' AND (rw.status = 'reversed' OR rw.reversed_amount_usd > 0))
+  )
+ORDER BY rw.created_at DESC, rw.id DESC
+LIMIT $5 OFFSET $6
+"#,
+            )
+            .bind(inviter_user_id)
+            .bind(&search_pattern)
+            .bind(&referral_id)
+            .bind(&status_filter)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&pool)
+            .await
+            .map_err(DataLayerError::postgres)?;
+
+            let mut items = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let raw_status = row_string!(row, "status");
+                let order_amount_usd = row
+                    .try_get::<Option<f64>, _>("order_amount_usd")
+                    .map_err(DataLayerError::postgres)?
+                    .map(referral_stats_amount);
+                items.push(UserReferralRewardItem {
+                    id: row_string!(row, "id"),
+                    referral_id: row_string!(row, "referral_id"),
+                    invitee_username: row_optional_string!(row, "invitee_username"),
+                    reward_type: row_string!(row, "reward_type"),
+                    order_amount_usd,
+                    amount_usd: referral_stats_amount(row_f64!(row, "amount_usd")),
+                    reversed_amount_usd: referral_stats_amount(row_f64!(
+                        row,
+                        "reversed_amount_usd"
+                    )),
+                    status: normalize_user_reward_status(&raw_status).to_string(),
+                    created_at_unix_secs: row_unix_secs(row, "created_at_unix_secs")?,
+                });
+            }
+            return Ok(Some((items, total)));
+        }
+
+        Ok(None)
     }
 
     pub async fn list_admin_referral_relationships(
@@ -2781,5 +3096,44 @@ mod tests {
         assert_eq!(referral_page_bounds(0, 0), (1, 0));
         assert_eq!(referral_page_bounds(999, 4), (200, 4));
         assert_eq!(referral_page_bounds(20, usize::MAX), (20, i64::MAX));
+    }
+
+    #[test]
+    fn mask_referral_email_hides_local_part_and_domain_safely() {
+        assert_eq!(
+            mask_referral_email(Some("lin@studio.dev")).as_deref(),
+            Some("l***@s***.dev")
+        );
+        assert_eq!(
+            mask_referral_email(Some("alice@mail.corp.co.uk")).as_deref(),
+            Some("a***@m***.uk")
+        );
+        assert_eq!(
+            mask_referral_email(Some(" 测@example.com ")).as_deref(),
+            Some("测***@e***.com")
+        );
+        assert_eq!(
+            mask_referral_email(Some("a@b.cn")).as_deref(),
+            Some("a***@b***.cn")
+        );
+        assert_eq!(
+            mask_referral_email(Some("user@localhost")).as_deref(),
+            Some("u***@l***")
+        );
+        assert_eq!(mask_referral_email(Some("invalid")), None);
+        assert_eq!(mask_referral_email(Some("@example.com")), None);
+        assert_eq!(mask_referral_email(Some("a@.com")), None);
+        assert_eq!(mask_referral_email(Some("a@example.")), None);
+        assert_eq!(mask_referral_email(Some("a@b@c.com")), None);
+        assert_eq!(mask_referral_email(None), None);
+    }
+
+    #[test]
+    fn normalize_user_reward_status_maps_internal_states_consistently() {
+        assert_eq!(normalize_user_reward_status("applied"), "applied");
+        assert_eq!(normalize_user_reward_status("reversed"), "reversed");
+        assert_eq!(normalize_user_reward_status("pending"), "pending");
+        assert_eq!(normalize_user_reward_status("applying"), "pending");
+        assert_eq!(normalize_user_reward_status("failed"), "pending");
     }
 }
