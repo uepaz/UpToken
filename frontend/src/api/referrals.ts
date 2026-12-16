@@ -14,6 +14,53 @@ export interface ReferralDashboardResponse {
   summary: ReferralSummary
 }
 
+export interface UserReferralInviteItem {
+  id: string
+  invitee_username?: string | null
+  invitee_email_masked?: string | null
+  first_paid: boolean
+  first_paid_at_unix_secs?: number | null
+  created_at_unix_secs: number
+  paid_reward_usd: number
+  pending_reward_usd: number
+  reversed_reward_usd: number
+  reward_count: number
+}
+
+export interface UserReferralInviteQuery {
+  search?: string
+  first_paid?: boolean | null
+  limit?: number
+  offset?: number
+}
+
+export interface UserReferralRewardItem {
+  id: string
+  referral_id: string
+  invitee_username?: string | null
+  reward_type: string
+  order_amount_usd?: number | null
+  amount_usd: number
+  reversed_amount_usd: number
+  status: 'applied' | 'pending' | 'reversed' | string
+  created_at_unix_secs: number
+}
+
+export interface UserReferralRewardQuery {
+  search?: string
+  referral_id?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
+export interface UserReferralListResponse<T> {
+  items: T[]
+  total: number
+  limit: number
+  offset: number
+}
+
 export interface ReferralRelationshipRecord {
   id: string
   inviter_user_id: string
@@ -141,6 +188,24 @@ export const referralApi = {
   },
   async getMyReferral(): Promise<ReferralDashboardResponse> {
     const response = await apiClient.get<ReferralDashboardResponse>('/api/users/me/referral')
+    return response.data
+  },
+
+  async getMyReferralInvites(
+    params: UserReferralInviteQuery = {}
+  ): Promise<UserReferralListResponse<UserReferralInviteItem>> {
+    const response = await apiClient.get<UserReferralListResponse<UserReferralInviteItem>>('/api/users/me/referral/invites', {
+      params: cleanParams(params as Record<string, unknown>)
+    })
+    return response.data
+  },
+
+  async getMyReferralRewards(
+    params: UserReferralRewardQuery = {}
+  ): Promise<UserReferralListResponse<UserReferralRewardItem>> {
+    const response = await apiClient.get<UserReferralListResponse<UserReferralRewardItem>>('/api/users/me/referral/rewards', {
+      params: cleanParams(params as Record<string, unknown>)
+    })
     return response.data
   },
 

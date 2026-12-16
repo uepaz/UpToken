@@ -8,6 +8,12 @@ describe('administrator referral API contract', () => {
     await referralApi.getAdminOverview(); expect(get).toHaveBeenLastCalledWith('/api/admin/referrals/overview')
     await referralApi.getMyReferral(); expect(get).toHaveBeenLastCalledWith('/api/users/me/referral')
   })
+  it('queries user-scoped referral invites and rewards with cleaned filter params', async () => {
+    await referralApi.getMyReferralInvites({ search: 'lin', first_paid: true, limit: 10, offset: 0 })
+    expect(get).toHaveBeenLastCalledWith('/api/users/me/referral/invites', { params: { search: 'lin', first_paid: true, limit: 10, offset: 0 } })
+    await referralApi.getMyReferralRewards({ referral_id: 'rel-1', status: 'applied', search: '', limit: 10, offset: 10 })
+    expect(get).toHaveBeenLastCalledWith('/api/users/me/referral/rewards', { params: { referral_id: 'rel-1', status: 'applied', limit: 10, offset: 10 } })
+  })
   it('preserves false debt and legacy order ID while adding actual order number and relationship filters', async () => {
     await referralApi.getAdminReferralRewards({ inviter: 'alice', invitee: 'bob', order_id: 'order-id', order_no: 'ORDER-001', referral_id: 'relation-id', trigger_point: 'paid_order', pending_reversal: false, limit: 20, offset: 120, status: '' })
     expect(get).toHaveBeenCalledWith('/api/admin/referral-rewards', { params: { inviter: 'alice', invitee: 'bob', order_id: 'order-id', order_no: 'ORDER-001', referral_id: 'relation-id', trigger_point: 'paid_order', pending_reversal: false, limit: 20, offset: 120 } })

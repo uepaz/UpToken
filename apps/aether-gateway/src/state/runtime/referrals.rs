@@ -1,6 +1,7 @@
 use crate::data::state::{
     ReferralRelationshipListQuery, ReferralRelationshipRecord, ReferralRewardConfig,
-    ReferralRewardListQuery, ReferralRewardRecord, ReferralUserDashboard,
+    ReferralRewardListQuery, ReferralRewardRecord, ReferralUserDashboard, UserReferralInviteItem,
+    UserReferralInviteQuery, UserReferralRewardItem, UserReferralRewardQuery,
 };
 use crate::handlers::shared::{system_config_bool, REFERRAL_ENABLED_CONFIG_KEY};
 use crate::{AppState, GatewayError};
@@ -226,6 +227,28 @@ impl AppState {
     ) -> Result<Option<ReferralUserDashboard>, GatewayError> {
         self.data
             .referral_dashboard(user_id)
+            .await
+            .map_err(|err| GatewayError::Internal(err.to_string()))
+    }
+
+    pub(crate) async fn list_user_referral_invites(
+        &self,
+        inviter_user_id: &str,
+        query: UserReferralInviteQuery,
+    ) -> Result<Option<(Vec<UserReferralInviteItem>, u64)>, GatewayError> {
+        self.data
+            .list_user_referral_invites(inviter_user_id, query)
+            .await
+            .map_err(|err| GatewayError::Internal(err.to_string()))
+    }
+
+    pub(crate) async fn list_user_referral_rewards(
+        &self,
+        inviter_user_id: &str,
+        query: UserReferralRewardQuery,
+    ) -> Result<Option<(Vec<UserReferralRewardItem>, u64)>, GatewayError> {
+        self.data
+            .list_user_referral_rewards(inviter_user_id, query)
             .await
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }

@@ -165,7 +165,8 @@ pub(crate) use self::referrals::{
     ReferralAdminOverviewStats, ReferralAdminStats, ReferralMutationStatus,
     ReferralReconciliationSummary, ReferralRelationshipListQuery, ReferralRelationshipRecord,
     ReferralRewardConfig, ReferralRewardDetail, ReferralRewardListQuery, ReferralRewardRecord,
-    ReferralUserDashboard,
+    ReferralUserDashboard, UserReferralInviteItem, UserReferralInviteQuery, UserReferralRewardItem,
+    UserReferralRewardQuery,
 };
 
 #[derive(Clone, Default)]

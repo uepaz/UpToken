@@ -7,7 +7,8 @@ pub(crate) use aether_data::backend::{
     ReferralAdminOverviewStats, ReferralAdminStats, ReferralMutationStatus,
     ReferralReconciliationSummary, ReferralRefundPreview, ReferralRelationshipListQuery,
     ReferralRelationshipRecord, ReferralRewardConfig, ReferralRewardDetail,
-    ReferralRewardListQuery, ReferralRewardRecord, ReferralUserDashboard,
+    ReferralRewardListQuery, ReferralRewardRecord, ReferralUserDashboard, UserReferralInviteItem,
+    UserReferralInviteQuery, UserReferralRewardItem, UserReferralRewardQuery,
 };
 
 impl GatewayDataState {
@@ -122,6 +123,26 @@ impl GatewayDataState {
         user_id: &str,
     ) -> Result<Option<ReferralUserDashboard>, DataLayerError> {
         self.referrals().referral_dashboard(user_id).await
+    }
+
+    pub(crate) async fn list_user_referral_invites(
+        &self,
+        inviter_user_id: &str,
+        query: UserReferralInviteQuery,
+    ) -> Result<Option<(Vec<UserReferralInviteItem>, u64)>, DataLayerError> {
+        self.referrals()
+            .list_user_referral_invites(inviter_user_id, query)
+            .await
+    }
+
+    pub(crate) async fn list_user_referral_rewards(
+        &self,
+        inviter_user_id: &str,
+        query: UserReferralRewardQuery,
+    ) -> Result<Option<(Vec<UserReferralRewardItem>, u64)>, DataLayerError> {
+        self.referrals()
+            .list_user_referral_rewards(inviter_user_id, query)
+            .await
     }
 
     pub(crate) async fn list_admin_referral_relationships(
