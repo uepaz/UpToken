@@ -41,6 +41,14 @@ pub fn resolve_openai_prompt_cache_ttl_minutes(
 ) -> Option<i64> {
     OpenAiPromptCacheApi::parse(provider_api_format)?;
     let request = body.as_object()?;
+    match request
+        .get("prompt_cache_retention")
+        .and_then(Value::as_str)
+    {
+        Some("24h") => return Some(24 * 60),
+        Some("in_memory") => return None,
+        _ => {}
+    }
     let explicit_ttl = request
         .get("prompt_cache_options")
         .and_then(Value::as_object)
@@ -394,6 +402,17 @@ mod tests {
 
     #[test]
     fn resolves_effective_prompt_cache_ttl_from_current_openai_contract() {
+        for (retention, expected) in [("24h", Some(1440)), ("in_memory", None)] {
+            assert_eq!(
+                resolve_openai_prompt_cache_ttl_minutes(
+                    "openai:chat",
+                    "gpt-5.4",
+                    "gpt-5.4",
+                    &json!({"prompt_cache_retention": retention}),
+                ),
+                expected,
+            );
+        }
         for body in [
             json!({"model": "client-alias"}),
             json!({

@@ -1,8 +1,7 @@
 use aether_data_contracts::repository::billing::StoredBillingModelContext;
 use aether_data_contracts::repository::usage::{
-    extract_provider_actual_service_tier_from_response,
-    extract_provider_cache_ttl_minutes_from_metadata, failed_usage_is_billable,
-    normalize_provider_service_tier, reported_usage, resolve_provider_cache_ttl_minutes,
+    effective_provider_cache_ttl_minutes, extract_provider_actual_service_tier_from_response,
+    failed_usage_is_billable, normalize_provider_service_tier, reported_usage,
     resolve_provider_service_tier_from_request_capture, CANCELLED_REQUEST_FEE_METADATA_KEY,
     PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY, USAGE_AVAILABLE_METADATA_KEY,
     USAGE_PRICING_AVAILABLE_METADATA_KEY,
@@ -384,15 +383,16 @@ fn usage_event_processing_tiers(
 fn usage_event_provider_cache_ttl_minutes(
     data: &aether_usage_runtime::UsageEventData,
 ) -> Option<i64> {
-    resolve_provider_cache_ttl_minutes(
+    effective_provider_cache_ttl_minutes(
         data.endpoint_api_format
             .as_deref()
             .or(data.api_format.as_deref()),
         data.target_model.as_deref().or(Some(data.model.as_str())),
         Some(data.model.as_str()),
         data.provider_request_body.as_ref(),
+        data.response_body.as_ref(),
+        data.request_metadata.as_ref(),
     )
-    .or_else(|| extract_provider_cache_ttl_minutes_from_metadata(data.request_metadata.as_ref()))
 }
 
 fn usage_event_is_image_usage(data: &aether_usage_runtime::UsageEventData) -> bool {
@@ -853,6 +853,17 @@ mod tests {
             123456
         );
         assert!(metadata.get("wallet_hold").is_none());
+    }
+
+    #[tokio::test]
+    async fn wire_projection_keeps_reported_cache_retention_ahead_of_model_defaults() {
+        let lookup = wire_billing_lookup(None, Some(0.1));
+        let mut event = wire_billing_event("wire-retention");
+        event.data.provider_request_body = Some(json!({"model": "gpt-5.6-sol"}));
+        event.data.response_body.as_mut().unwrap()["prompt_cache_retention"] = json!("24h");
+        let queued = assert_wire_billing_equivalent(&lookup, event).await;
+        let metadata = queued.data.request_metadata.as_ref().unwrap();
+        assert_eq!(metadata["billing_dimensions"]["cache_ttl_minutes"], 1440);
     }
 
     #[tokio::test]

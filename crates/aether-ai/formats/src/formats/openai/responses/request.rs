@@ -256,11 +256,9 @@ pub fn to_raw(
     if let Some(text_config) = canonical_text_config_to_responses(canonical, mapped_model) {
         output.insert("text".to_string(), text_config);
     }
-    if !canonical.tools.is_empty() {
-        output.insert(
-            "tools".to_string(),
-            Value::Array(canonical_tools_to_responses(canonical)),
-        );
+    let tools = canonical_tools_to_responses(canonical);
+    if !tools.is_empty() {
+        output.insert("tools".to_string(), Value::Array(tools));
     }
     if let Some(tool_choice) = canonical_tool_choice_to_responses_for_request(canonical) {
         output.insert("tool_choice".to_string(), tool_choice);
@@ -826,7 +824,10 @@ fn canonical_block_to_responses_input_part(
             } else {
                 text.clone()
             };
-            if text.is_empty() && !is_openai_responses_content_block(extensions) {
+            if text.is_empty()
+                && !is_openai_responses_content_block(extensions)
+                && openai_prompt_cache_breakpoint_from_extensions(extensions).is_none()
+            {
                 return None;
             }
             let mut part = Map::new();
@@ -969,6 +970,36 @@ fn canonical_tools_to_responses(canonical: &CanonicalRequest) -> Vec<Value> {
         .and_then(Value::as_array)
     {
         tools.extend(extra_tools.iter().cloned());
+    }
+    if let Some(options) = canonical
+        .extensions
+        .get("openai")
+        .and_then(|fields| fields.get("web_search_options"))
+        .and_then(Value::as_object)
+    {
+        if !tools.iter().any(|tool| {
+            tool.get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.starts_with("web_search"))
+        }) {
+            let mut search = json!({"type":"web_search"});
+            if let Some(size) = options
+                .get("search_context_size")
+                .filter(|value| value.is_string())
+            {
+                search["search_context_size"] = size.clone();
+            }
+            if let Some(location) = options
+                .get("user_location")
+                .and_then(|value| value.get("approximate"))
+                .and_then(Value::as_object)
+            {
+                let mut approximate = location.clone();
+                approximate.insert("type".into(), json!("approximate"));
+                search["user_location"] = Value::Object(approximate);
+            }
+            tools.push(search);
+        }
     }
     tools
 }

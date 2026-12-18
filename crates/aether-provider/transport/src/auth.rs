@@ -71,6 +71,14 @@ fn collect_complete_passthrough_headers(
         let Some(value) = normalize_passthrough_header_value(&key, value) else {
             continue;
         };
+        if key == "anthropic-beta" {
+            if let Some(merged) =
+                merge_comma_header_values(out.get(&key).map(String::as_str), Some(&value))
+            {
+                out.insert(key, merged);
+            }
+            continue;
+        }
         out.insert(key, value);
     }
 
@@ -457,6 +465,15 @@ mod tests {
                 decrypted_auth_config: None,
             },
         }
+    }
+
+    #[test]
+    fn complete_passthrough_combines_repeated_anthropic_betas() {
+        let mut headers = http::HeaderMap::new();
+        headers.append("anthropic-beta", "feature-a, feature-b".parse().unwrap());
+        headers.append("anthropic-beta", "feature-b,feature-c".parse().unwrap());
+        let result = super::build_complete_passthrough_headers(&headers, &BTreeMap::new(), None);
+        assert_eq!(result["anthropic-beta"], "feature-a,feature-b,feature-c");
     }
 
     #[test]

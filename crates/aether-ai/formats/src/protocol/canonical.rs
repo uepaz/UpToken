@@ -5644,6 +5644,12 @@ pub(crate) fn flush_openai_responses_message_item(
 }
 
 pub(crate) fn openai_content_value_from_parts(parts: Vec<Value>, tool_only: bool) -> Value {
+    if parts
+        .iter()
+        .any(|part| part.get("prompt_cache_breakpoint").is_some())
+    {
+        return Value::Array(parts);
+    }
     if parts.is_empty() && tool_only {
         return Value::Null;
     }
@@ -7621,6 +7627,28 @@ pub(crate) fn canonical_tools_to_claude(canonical: &CanonicalRequest) -> Vec<Val
         .tools
         .iter()
         .map(|tool| {
+            if let Some(search) = openai_responses_extension(&tool.extensions).filter(|raw| {
+                matches!(
+                    raw.get("type").and_then(Value::as_str),
+                    Some("web_search" | "web_search_preview" | "web_search_preview_2025_03_11")
+                )
+            }) {
+                let mut builtin = json!({"type":"web_search_20250305","name":"web_search"});
+                if let Some(location) = search
+                    .get("user_location")
+                    .filter(|location| location.is_object())
+                {
+                    builtin["user_location"] = location.clone();
+                }
+                if let Some(domains) = search
+                    .get("filters")
+                    .and_then(|filters| filters.get("allowed_domains"))
+                    .filter(|domains| domains.is_array())
+                {
+                    builtin["allowed_domains"] = domains.clone();
+                }
+                return builtin;
+            }
             let mut out = Map::new();
             out.insert("name".to_string(), Value::String(tool.name.clone()));
             if let Some(description) = &tool.description {

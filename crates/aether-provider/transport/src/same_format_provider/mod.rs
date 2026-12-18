@@ -809,32 +809,25 @@ fn embedding_content_is_multimodal(value: &Value) -> bool {
     })
 }
 
-fn strip_gemini_function_response_ids(value: &mut Value) -> usize {
-    match value {
-        Value::Object(object) => {
-            let mut stripped = 0;
+fn strip_gemini_function_response_ids(body: &mut Value) -> usize {
+    let Some(contents) = body.get_mut("contents").and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    let mut stripped = 0;
+    for content in contents {
+        let Some(parts) = content.get_mut("parts").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for part in parts {
+            // Tool arguments and result payloads may themselves contain a functionResponse.
             for key in ["functionResponse", "function_response"] {
-                if let Some(function_response) = object.get_mut(key).and_then(Value::as_object_mut)
-                {
-                    if function_response.remove("id").is_some() {
-                        stripped += 1;
-                    }
+                if let Some(response) = part.get_mut(key).and_then(Value::as_object_mut) {
+                    stripped += usize::from(response.remove("id").is_some());
                 }
             }
-            for child in object.values_mut() {
-                stripped += strip_gemini_function_response_ids(child);
-            }
-            stripped
         }
-        Value::Array(items) => {
-            let mut stripped = 0;
-            for item in items {
-                stripped += strip_gemini_function_response_ids(item);
-            }
-            stripped
-        }
-        _ => 0,
     }
+    stripped
 }
 
 pub fn build_same_format_provider_upstream_url(
@@ -2545,6 +2538,21 @@ mod tests {
                 && edit.action
                     == SameFormatProviderCompatibilityEditAction::ProviderCompatibilityRewrite
         }));
+    }
+
+    #[test]
+    fn vertex_preserves_business_ids_in_arguments_and_results() {
+        let mut body = json!({"contents":[{"parts":[
+            {"functionCall":{"args":{"functionResponse":{"id":"argument"}}}},
+            {"function_response":{"id":"call","response":{"functionResponse":{"id":"result"}}}}
+        ]}]});
+        let mut expected = body.clone();
+        expected["contents"][0]["parts"][1]["function_response"]
+            .as_object_mut()
+            .unwrap()
+            .remove("id");
+        assert_eq!(super::strip_gemini_function_response_ids(&mut body), 1);
+        assert_eq!(body, expected);
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
 use serde_json::{json, Map, Value};
 
 use crate::{
@@ -116,6 +118,103 @@ pub(crate) fn project_namespace_tools_for_direct_target(
     Some(())
 }
 
+/// Upgrade legacy Chat declarations and history together before conversion to Responses.
+pub(crate) fn normalize_legacy_functions(body: &mut Value) -> Option<()> {
+    let request = body.as_object_mut()?;
+    if let Some(functions) = request.remove("functions").filter(|value| !value.is_null()) {
+        let tools = request
+            .entry("tools")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()?;
+        for function in functions.as_array()? {
+            let name = function.get("name")?.as_str()?;
+            if !tools
+                .iter()
+                .any(|tool| tool.pointer("/function/name").and_then(Value::as_str) == Some(name))
+            {
+                tools.push(json!({"type":"function","function":function}));
+            }
+        }
+    }
+    if let Some(choice) = request
+        .remove("function_call")
+        .filter(|value| !value.is_null())
+    {
+        if request.get("tool_choice").is_none_or(Value::is_null) {
+            let choice = if choice.is_string() {
+                choice
+            } else {
+                choice.get("name")?.as_str()?;
+                json!({"type":"function","function":choice})
+            };
+            request.insert("tool_choice".into(), choice);
+        }
+    }
+    let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) else {
+        return Some(());
+    };
+    if !messages
+        .iter()
+        .any(|message| message.get("function_call").is_some())
+    {
+        return Some(());
+    }
+    let mut reserved = BTreeSet::new();
+    for message in messages.iter() {
+        if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+            reserved.extend(
+                calls
+                    .iter()
+                    .filter_map(|call| call.get("id")?.as_str().map(str::to_owned)),
+            );
+        }
+        if let Some(id) = message.get("tool_call_id").and_then(Value::as_str) {
+            reserved.insert(id.to_owned());
+        }
+    }
+    let mut pending = BTreeMap::<String, VecDeque<String>>::new();
+    let mut ids = (0..)
+        .map(|index| format!("call_legacy_{index}"))
+        .filter(|id| !reserved.contains(id));
+    for message in messages {
+        let object = message.as_object_mut()?;
+        match object.get("role")?.as_str()? {
+            "assistant"
+                if object
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty) =>
+            {
+                let Some(call) = object
+                    .remove("function_call")
+                    .filter(|value| !value.is_null())
+                else {
+                    continue;
+                };
+                let name = call.get("name")?.as_str()?;
+                let id = ids.next()?;
+                pending
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push_back(id.clone());
+                object.insert(
+                    "tool_calls".into(),
+                    json!([{"type":"function","id":id,"function":call}]),
+                );
+            }
+            "function" if object.get("tool_call_id").is_none_or(Value::is_null) => {
+                let name = object.get("name")?.as_str()?;
+                let id = pending.get_mut(name)?.pop_front()?;
+                object.remove("name");
+                object.insert("role".into(), json!("tool"));
+                object.insert("tool_call_id".into(), Value::String(id));
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
 fn cached_instruction_parts(
     message: &Map<String, Value>,
     role: &CanonicalRole,
@@ -167,7 +266,22 @@ pub fn from_raw(body_json: &Value) -> Option<CanonicalRequest> {
 
     if let Some(messages) = request.get("messages") {
         let messages = messages.as_array()?;
-        let mut replied = false;
+        // Instructions are flattened to a string. Keep marked instructions in
+        // the message sequence so their roles, order and block boundaries survive.
+        let mut preserve_message_order = messages.iter().any(|message| {
+            matches!(
+                message.get("role").and_then(Value::as_str),
+                Some("system" | "developer")
+            ) && message
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|parts| {
+                    parts.iter().any(|part| {
+                        part.get("prompt_cache_breakpoint")
+                            .is_some_and(|mark| !mark.is_null())
+                    })
+                })
+        });
         for message in messages {
             let message_object = message.as_object()?;
             let role = openai_role_to_canonical(
@@ -179,7 +293,9 @@ pub fn from_raw(body_json: &Value) -> Option<CanonicalRequest> {
             if role == CanonicalRole::Unknown {
                 return None;
             }
-            if matches!(role, CanonicalRole::System | CanonicalRole::Developer) && !replied {
+            if matches!(role, CanonicalRole::System | CanonicalRole::Developer)
+                && !preserve_message_order
+            {
                 let text = openai_content_text(message_object.get("content"));
                 if let Some(parts) = cached_instruction_parts(message_object, &role) {
                     canonical.instructions.extend(parts);
@@ -200,7 +316,8 @@ pub fn from_raw(body_json: &Value) -> Option<CanonicalRequest> {
                 }
                 continue;
             }
-            replied |= matches!(role, CanonicalRole::Assistant | CanonicalRole::Tool);
+            preserve_message_order |=
+                matches!(role, CanonicalRole::Assistant | CanonicalRole::Tool);
             canonical
                 .messages
                 .push(crate::protocol::canonical::CanonicalMessage {

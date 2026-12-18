@@ -342,10 +342,22 @@ fn to_raw_with_history_policy(
             || openai_effort == Some("none")
             || (!thinking.enabled && budget_tokens.is_none_or(|budget| budget == 0));
         if disabled {
-            if !uses_adaptive {
+            use crate::provider_compat::claude_thinking::{claude_55_family, ClaudeFamily};
+            output_config.remove("effort");
+            let family = claude_55_family(target_model);
+            if openai_effort == Some("none")
+                && matches!(family, Some(ClaudeFamily::Sonnet | ClaudeFamily::Haiku))
+            {
+                let mode = if family == Some(ClaudeFamily::Sonnet) {
+                    "between_tools"
+                } else {
+                    "disabled"
+                };
+                output.insert("thinking".into(), json!({"type": mode}));
+                output_config.insert("effort".into(), json!("low"));
+            } else if !uses_adaptive {
                 output.insert("thinking".to_string(), json!({"type": "disabled"}));
             }
-            output_config.remove("effort");
         } else if thinking.enabled || budget_tokens.is_some() {
             if uses_adaptive {
                 output.insert("thinking".to_string(), json!({"type": "adaptive"}));

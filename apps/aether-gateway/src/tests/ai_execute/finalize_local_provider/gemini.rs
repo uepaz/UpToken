@@ -496,7 +496,7 @@ async fn gateway_executes_gemini_chat_sync_same_format_via_local_finalize_respon
     assert_eq!(seen_remote_execution_runtime_request.request_id, request_id);
     assert_eq!(
         seen_remote_execution_runtime_request.url,
-        "https://generativelanguage.googleapis.com/custom/v1beta/models/gemini-2.5-pro-upstream:generateContent?alt=sse"
+        "https://generativelanguage.googleapis.com/custom/v1beta/models/gemini-2.5-pro-upstream:generateContent"
     );
     assert!(!seen_remote_execution_runtime_request.has_model_field);
     assert_eq!(
@@ -989,7 +989,7 @@ async fn gateway_executes_gemini_chat_sync_upstream_stream_via_local_finalize_re
     assert_eq!(seen_remote_execution_runtime_request.request_id, request_id);
     assert_eq!(
         seen_remote_execution_runtime_request.url,
-        "https://generativelanguage.googleapis.com/custom/v1beta/models/gemini-2.5-pro-upstream:generateContent?alt=sse"
+        "https://generativelanguage.googleapis.com/custom/v1beta/models/gemini-2.5-pro-upstream:generateContent"
     );
     assert!(!seen_remote_execution_runtime_request.has_model_field);
     assert_eq!(

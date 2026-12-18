@@ -1024,6 +1024,74 @@ fn gemini_function_args(input: &Value) -> Value {
     }
 }
 
+/// Keep parallel responses together. Gemini 2.x needs media outside the
+/// function response, and the Claude bridge sends documents as user parts.
+pub(crate) fn prepare_claude_tool_turns(body: &mut Value, model: &str) {
+    let Some(contents) = body.get_mut("contents").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let external_images = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .starts_with("gemini-2.");
+    for content in contents.iter_mut() {
+        let Some(parts) = content.get_mut("parts").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let Some(last_result) = parts
+            .iter()
+            .rposition(|part| part.get("functionResponse").is_some())
+        else {
+            continue;
+        };
+        let mut trailing = Vec::new();
+        for part in &mut parts[..=last_result] {
+            let Some(result) = part
+                .get_mut("functionResponse")
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            let Some(Value::Array(media)) = result.remove("parts") else {
+                continue;
+            };
+            let mut inline = Vec::new();
+            for item in media {
+                let mime = item
+                    .pointer("/inlineData/mimeType")
+                    .or_else(|| item.pointer("/fileData/mimeType"))
+                    .and_then(Value::as_str);
+                if external_images || mime.is_some_and(|mime| !mime.starts_with("image/")) {
+                    trailing.push(item);
+                } else {
+                    inline.push(item);
+                }
+            }
+            if !inline.is_empty() {
+                result.insert("parts".into(), Value::Array(inline));
+            }
+        }
+        parts.splice(last_result + 1..last_result + 1, trailing);
+    }
+    let Some(parts) = contents
+        .last_mut()
+        .and_then(|last| last.get_mut("parts"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    if let Some(index) = parts
+        .iter()
+        .rposition(|part| part.get("functionResponse").is_some())
+    {
+        if index + 1 < parts.len() {
+            let trailing = parts.split_off(index + 1);
+            contents.push(json!({"role":"user","parts":trailing}));
+        }
+    }
+}
+
 fn compact_gemini_contents(contents: Vec<Value>) -> Vec<Value> {
     let mut compact: Vec<Value> = Vec::new();
     for content in contents {

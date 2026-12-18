@@ -90,28 +90,9 @@ INSERT INTO "usage" (
   ),
   COALESCE($22, 0),
   COALESCE($23, 0),
-  COALESCE(
-    $24,
-    COALESCE($22, 0)
-      + COALESCE($23, 0)
-      + COALESCE(
-        NULLIF(COALESCE($25, 0), 0),
-        COALESCE($26, 0) + COALESCE($27, 0),
-        0
-      )
-      + COALESCE($28, 0)
-  ),
+  COALESCE($24, $62::integer + COALESCE($23, 0)),
   COALESCE($22, 0) + COALESCE($23, 0),
-  COALESCE(
-    COALESCE($22, 0)
-      + COALESCE(
-        NULLIF(COALESCE($25, 0), 0),
-        COALESCE($26, 0) + COALESCE($27, 0),
-        0
-      )
-      + COALESCE($28, 0),
-    0
-  ),
+  $62,
   COALESCE($25, 0),
   COALESCE($26, 0),
   COALESCE($27, 0),

@@ -379,6 +379,50 @@ pub fn build_standard_provider_request_headers(
         )
     };
 
+    // Match the selected upstream protocol before applying operator overrides.
+    let format = aether_ai_formats::normalize_api_format_alias(input.provider_api_format);
+    if !input.same_format {
+        if !format.starts_with("openai:") {
+            headers.retain(|name, _| {
+                !name.starts_with("x-codex-") && name != "openai-beta" && name != "originator"
+            });
+        }
+        if !format.starts_with("claude:") {
+            headers.remove("x-claude-code-session-id");
+        }
+    }
+    if matches!(
+        format.as_str(),
+        "openai:chat"
+            | "openai:responses"
+            | "openai:responses:compact"
+            | "claude:messages"
+            | "gemini:generate_content"
+    ) {
+        let compact = format == "openai:responses:compact";
+        let streaming = input.upstream_is_stream && !compact;
+        let incompatible = headers.get("accept").is_some_and(|accept| {
+            let media_type = accept.split(';').next().unwrap_or_default().trim();
+            !accept.contains(',')
+                && media_type.eq_ignore_ascii_case(if streaming {
+                    "application/json"
+                } else {
+                    "text/event-stream"
+                })
+        });
+        if compact || incompatible {
+            headers.insert(
+                "accept".into(),
+                if streaming {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                }
+                .into(),
+            );
+        }
+    }
+
     if input.provider_api_format == "claude:messages"
         && input.provider_request_body["speed"] == "fast"
         && input.provider_request_body["model"] == "claude-opus-5"
@@ -516,6 +560,73 @@ mod tests {
                 decrypted_api_key: "secret".to_string(),
                 decrypted_auth_config: None,
             },
+        }
+    }
+
+    #[test]
+    fn standard_headers_follow_upstream_mode_and_protocol() {
+        for (format, streaming, accept, expected) in [
+            (
+                "openai:chat",
+                false,
+                "text/event-stream",
+                "application/json",
+            ),
+            (
+                "openai:responses",
+                true,
+                "application/json",
+                "text/event-stream",
+            ),
+            (
+                "openai:responses:compact",
+                false,
+                "text/event-stream",
+                "application/json",
+            ),
+            (
+                "claude:messages",
+                true,
+                "application/json",
+                "text/event-stream",
+            ),
+            (
+                "gemini:generate_content",
+                false,
+                "text/event-stream",
+                "application/json",
+            ),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("accept", accept.parse().unwrap());
+            headers.insert("x-codex-turn-state", "opaque".parse().unwrap());
+            headers.insert("x-claude-code-session-id", "client".parse().unwrap());
+            headers.insert("openai-beta", "example".parse().unwrap());
+            let transport = sample_transport(format);
+            let result =
+                build_standard_provider_request_headers(StandardProviderRequestHeadersInput {
+                    transport: &transport,
+                    provider_api_format: format,
+                    same_format: false,
+                    headers: &headers,
+                    auth_header: "authorization",
+                    auth_value: "fixture",
+                    extra_headers: &BTreeMap::new(),
+                    header_rules: None,
+                    provider_request_body: &json!({}),
+                    original_request_body: &json!({}),
+                    upstream_is_stream: streaming,
+                })
+                .unwrap()
+                .headers;
+            assert_eq!(result["accept"], expected);
+            if !format.starts_with("openai:") {
+                assert!(!result.contains_key("openai-beta"));
+                assert!(!result.contains_key("x-codex-turn-state"));
+            }
+            if format != "claude:messages" {
+                assert!(!result.contains_key("x-claude-code-session-id"));
+            }
         }
     }
 

@@ -9,6 +9,7 @@ pub const PROVIDER_SERVICE_TIER_METADATA_KEY: &str = "provider_service_tier";
 pub const PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY: &str = "provider_actual_service_tier";
 pub const PROVIDER_RESPONSE_MODEL_METADATA_KEY: &str = "provider_response_model";
 pub const PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY: &str = "provider_cache_ttl_minutes";
+pub const PROVIDER_CACHE_RETENTION_METADATA_KEY: &str = "provider_prompt_cache_retention";
 pub const ROUTING_CANDIDATE_SKIP_REASON_METADATA_KEY: &str = "routing_candidate_skip_reason";
 pub const ROUTING_FAILURE_DIAGNOSTIC_METADATA_KEY: &str = "routing_failure_diagnostic";
 /// Immutable routing-group multiplier captured when the request is planned.
@@ -426,6 +427,61 @@ fn resolve_reasoning_effort_from_request_capture(
         .and_then(|metadata| metadata.get(metadata_key))
         .and_then(Value::as_str)
         .and_then(normalize_provider_reasoning_effort)
+}
+
+fn provider_response_cache_retention(body: &Value) -> Option<&str> {
+    body.get("chunks")
+        .and_then(Value::as_array)
+        .and_then(|chunks| {
+            chunks
+                .iter()
+                .rev()
+                .find_map(provider_response_cache_retention)
+        })
+        .or_else(|| {
+            body.get("response")
+                .and_then(provider_response_cache_retention)
+        })
+        .or_else(|| {
+            body.get("prompt_cache_retention")
+                .and_then(Value::as_str)
+                .filter(|value| matches!(*value, "24h" | "in_memory"))
+        })
+}
+
+pub fn provider_cache_retention<'a>(
+    response: Option<&'a Value>,
+    metadata: Option<&'a Value>,
+) -> Option<&'a str> {
+    response
+        .and_then(provider_response_cache_retention)
+        .or_else(|| {
+            metadata?
+                .get(PROVIDER_CACHE_RETENTION_METADATA_KEY)?
+                .as_str()
+                .filter(|value| matches!(*value, "24h" | "in_memory"))
+        })
+}
+
+pub fn effective_provider_cache_ttl_minutes(
+    provider_api_format: Option<&str>,
+    provider_model: Option<&str>,
+    source_model: Option<&str>,
+    request: Option<&Value>,
+    response: Option<&Value>,
+    metadata: Option<&Value>,
+) -> Option<i64> {
+    match provider_cache_retention(response, metadata) {
+        Some("24h") => Some(24 * 60),
+        Some("in_memory") => None,
+        _ => resolve_provider_cache_ttl_minutes(
+            provider_api_format,
+            provider_model,
+            source_model,
+            request,
+        )
+        .or_else(|| extract_provider_cache_ttl_minutes_from_metadata(metadata)),
+    }
 }
 
 pub fn resolve_provider_cache_ttl_minutes(
@@ -1000,17 +1056,16 @@ impl StoredRequestUsageAudit {
     }
 
     pub fn provider_cache_ttl_minutes(&self) -> Option<i64> {
-        resolve_provider_cache_ttl_minutes(
+        effective_provider_cache_ttl_minutes(
             self.endpoint_api_format
                 .as_deref()
                 .or(self.api_format.as_deref()),
             self.target_model.as_deref().or(Some(self.model.as_str())),
             Some(self.model.as_str()),
             self.provider_request_body.as_ref(),
+            self.response_body.as_ref(),
+            self.request_metadata.as_ref(),
         )
-        .or_else(|| {
-            extract_provider_cache_ttl_minutes_from_metadata(self.request_metadata.as_ref())
-        })
     }
 
     pub fn body_ref(&self, field: UsageBodyField) -> Option<&str> {

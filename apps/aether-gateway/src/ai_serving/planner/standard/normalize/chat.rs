@@ -1,9 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::ai_serving::transport::{
-    apply_standard_provider_request_body_rules_with_request_headers,
-    apply_standard_provider_request_body_rules_with_request_headers_and_track_key,
-};
+use crate::ai_serving::transport::apply_standard_provider_request_body_rules_with_request_headers_and_track_key;
 use crate::ai_serving::{
     apply_codex_openai_responses_chat_body_edits,
     apply_openai_responses_compact_special_body_edits,
@@ -25,19 +22,20 @@ pub(crate) fn build_local_openai_chat_request_body(
     body_rules: Option<&Value>,
     request_headers: &http::HeaderMap,
     enable_model_directives: bool,
-) -> Option<Value> {
+) -> Option<(Value, bool)> {
     let provider_request_body = surface_build_local_openai_chat_request_body(
         body_json,
         mapped_model,
         upstream_is_stream,
         enable_model_directives,
     )?;
-    let mut provider_request_body =
-        apply_standard_provider_request_body_rules_with_request_headers(
+    let (mut provider_request_body, cache_key_handled) =
+        apply_standard_provider_request_body_rules_with_request_headers_and_track_key(
             provider_request_body,
             body_rules,
             body_json,
             request_headers,
+            "prompt_cache_key",
         )?;
     enforce_provider_body_stream_policy(
         &mut provider_request_body,
@@ -51,7 +49,7 @@ pub(crate) fn build_local_openai_chat_request_body(
         body_json,
         &provider_request_body,
     )?;
-    Some(provider_request_body)
+    Some((provider_request_body, cache_key_handled))
 }
 
 pub(crate) fn build_local_openai_chat_upstream_url(
@@ -87,13 +85,18 @@ pub(crate) fn build_cross_format_openai_chat_request_body_with_cache_rule_tracki
             strict_format_conversion,
             body_rules,
         )?;
-    let (mut provider_request_body, body_rules_handled_cache_control) =
+    let tracked_key = if provider_api_format == "openai:responses" {
+        "prompt_cache_key"
+    } else {
+        "cache_control"
+    };
+    let (mut provider_request_body, cache_rule_handled) =
         apply_standard_provider_request_body_rules_with_request_headers_and_track_key(
             provider_request_body,
             body_rules,
             body_json,
             request_headers,
-            "cache_control",
+            tracked_key,
         )?;
     apply_codex_openai_responses_chat_body_edits(
         &mut provider_request_body,
@@ -118,7 +121,7 @@ pub(crate) fn build_cross_format_openai_chat_request_body_with_cache_rule_tracki
         body_json,
         &provider_request_body,
     )?;
-    Some((provider_request_body, body_rules_handled_cache_control))
+    Some((provider_request_body, cache_rule_handled))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -135,7 +138,7 @@ pub(crate) fn build_cross_format_openai_chat_request_body(
     enable_model_directives: bool,
     strict_format_conversion: bool,
 ) -> Option<Value> {
-    let (mut provider_request_body, body_rules_handled_cache_control) =
+    let (mut provider_request_body, cache_rule_handled) =
         build_cross_format_openai_chat_request_body_with_cache_rule_tracking(
             body_json,
             mapped_model,
@@ -154,7 +157,7 @@ pub(crate) fn build_cross_format_openai_chat_request_body(
         body_json,
         provider_type,
         provider_api_format,
-        body_rules_handled_cache_control,
+        cache_rule_handled,
     );
     Some(provider_request_body)
 }

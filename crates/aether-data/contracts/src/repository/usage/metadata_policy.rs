@@ -403,6 +403,12 @@ pub fn sanitize_usage_request_metadata_object(source: &Map<String, Value>) -> Op
         PROVIDER_RESPONSE_MODEL_METADATA_KEY,
         normalize_provider_response_model,
     );
+    insert_known_string(
+        source,
+        &mut target,
+        super::PROVIDER_CACHE_RETENTION_METADATA_KEY,
+        |value| matches!(value, "24h" | "in_memory").then(|| value.to_owned()),
+    );
     insert_bounded_u64(
         source,
         &mut target,

@@ -136,6 +136,13 @@ fn claude_unqualified_version(tokens: &[String]) -> Option<(u64, u64)> {
     None
 }
 
+pub fn claude_55_family(model: &str) -> Option<ClaudeFamily> {
+    match claude_family_and_version(&split_model_tokens(model)) {
+        Some((family, Some((5, 5)))) => Some(family),
+        _ => None,
+    }
+}
+
 pub(crate) fn claude_model_supports_fast(model: &str) -> bool {
     matches!(
         claude_family_and_version(&split_model_tokens(model)),
