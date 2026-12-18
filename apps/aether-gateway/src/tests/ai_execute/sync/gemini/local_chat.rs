@@ -435,7 +435,7 @@ async fn gateway_executes_gemini_chat_sync_via_local_decision_gate_with_local_sy
     );
     assert_eq!(
         seen_execution_runtime_request.url,
-        "https://generativelanguage.googleapis.com/custom/v1beta/models/gemini-2.5-pro-upstream:generateContent?alt=sse"
+        "https://generativelanguage.googleapis.com/custom/v1beta/models/gemini-2.5-pro-upstream:generateContent"
     );
     assert!(!seen_execution_runtime_request.has_model_field);
     assert_eq!(

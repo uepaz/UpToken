@@ -2281,29 +2281,11 @@ impl PreparedPendingUsage {
             .map(to_i32)
             .transpose()?
             .unwrap_or_default();
-        let categorized_cache_creation_tokens = checked_pending_usage_sum(&[
-            cache_creation_ephemeral_5m_input_tokens,
-            cache_creation_ephemeral_1h_input_tokens,
-        ])?;
-        let effective_cache_creation_tokens = if cache_creation_input_tokens == 0 {
-            categorized_cache_creation_tokens
-        } else {
-            cache_creation_input_tokens
-        };
         let input_output_total_tokens = checked_pending_usage_sum(&[input_tokens, output_tokens])?;
-        let input_context_tokens = checked_pending_usage_sum(&[
-            input_tokens,
-            effective_cache_creation_tokens,
-            cache_read_input_tokens,
-        ])?;
+        let input_context_tokens = usage_input_context_tokens(&usage)?;
         let total_tokens = match usage.total_tokens {
             Some(value) => to_i32(value)?,
-            None => checked_pending_usage_sum(&[
-                input_tokens,
-                output_tokens,
-                effective_cache_creation_tokens,
-                cache_read_input_tokens,
-            ])?,
+            None => checked_pending_usage_sum(&[input_context_tokens, output_tokens])?,
         };
         let response_time_ms = usage.response_time_ms.map(to_i32).transpose()?;
         let first_byte_time_ms = usage.first_byte_time_ms.map(to_i32).transpose()?;
@@ -8872,6 +8854,7 @@ ORDER BY "usage".user_id ASC
                                 || clear_client_response_body,
                         )
                         .bind(capture_update_allowed)
+                        .bind(usage_input_context_tokens(&usage)?)
                         .fetch_one(&mut **tx)
                         .await
                         .map_postgres_err()?;
@@ -13357,6 +13340,31 @@ fn usage_cache_creation_tokens_from_parts(
         None if categorized > 0 => Some(categorized),
         None => None,
     }
+}
+
+fn usage_input_context_tokens(usage: &UpsertUsageRecord) -> Result<i32, DataLayerError> {
+    let family = usage_normalized_api_family(usage);
+    let input = usage_optional_i64(usage.input_tokens, "input_tokens")?;
+    let read = usage_optional_i64(usage.cache_read_input_tokens, "cache_read_input_tokens")?;
+    let creation = usage_cache_creation_tokens_from_parts(
+        usage_optional_i64(
+            usage.cache_creation_input_tokens,
+            "cache_creation_input_tokens",
+        )?,
+        usage_optional_i64(
+            usage.cache_creation_ephemeral_5m_input_tokens,
+            "cache_creation_input_tokens_5m",
+        )?,
+        usage_optional_i64(
+            usage.cache_creation_ephemeral_1h_input_tokens,
+            "cache_creation_input_tokens_1h",
+        )?,
+    );
+    let fresh =
+        usage_effective_input_tokens(input, creation, read, &family).map(|tokens| tokens.max(0));
+    let context =
+        usage_total_input_context(input, fresh, creation, read, &family).unwrap_or_default();
+    to_i32(context as u64)
 }
 
 fn usage_normalized_api_family(usage: &UpsertUsageRecord) -> String {

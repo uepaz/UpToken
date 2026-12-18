@@ -327,6 +327,32 @@ fn fast_clear_usage_record(
     }
 }
 
+#[test]
+fn cache_regression_input_context_uses_provider_token_semantics() {
+    let mut usage = fast_clear_usage_record(
+        "cache",
+        "provider",
+        123,
+        false,
+        UsageBodyCaptureState::None,
+        None,
+    );
+    usage.input_tokens = Some(100);
+    usage.output_tokens = Some(10);
+    usage.cache_read_input_tokens = Some(80);
+    usage.cache_creation_ephemeral_5m_input_tokens = Some(5);
+    for (format, expected) in [
+        ("openai:chat", 100),
+        ("gemini:generate_content", 100),
+        ("claude:messages", 185),
+    ] {
+        usage.endpoint_api_format = Some(format.to_string());
+        let row = super::PreparedPendingUsage::try_from_usage(usage.clone()).unwrap();
+        assert_eq!(row.input_context_tokens, expected, "{format}");
+        assert_eq!(row.total_tokens, expected + 10);
+    }
+}
+
 fn first_byte_usage_record(
     request_id: &str,
     provider_name: &str,
@@ -4177,6 +4203,7 @@ fn usage_sql_binds_usage_mirror_values_for_terminal_upserts() {
         ".bind(usage.input_tokens.map(to_i32).transpose()?)",
         ".bind(usage.output_tokens.map(to_i32).transpose()?)",
         ".bind(usage.total_tokens.map(to_i32).transpose()?)",
+        ".bind(usage_input_context_tokens(&usage)?)",
         ".bind(usage.cache_creation_input_tokens.map(to_i32).transpose()?)",
         ".bind(usage.cache_read_input_tokens.map(to_i32).transpose()?)",
         ".bind(usage.cache_creation_cost_usd)",

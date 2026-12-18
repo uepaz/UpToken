@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use aether_contracts::ResolvedTransportProfile;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::ai_serving::planner::antigravity::{
     build_antigravity_v1internal_provider_request, AntigravityV1InternalRequestError,
@@ -101,6 +102,69 @@ fn is_grok_text_provider_api_format(provider_api_format: &str) -> bool {
         crate::ai_serving::normalize_api_format_alias(provider_api_format).as_str(),
         "openai:chat" | "openai:responses" | "openai:responses:compact" | "claude:messages"
     )
+}
+
+fn claude_code_chat_cache_key(
+    headers: &http::HeaderMap,
+    api_key_id: &str,
+    provider_body: &Value,
+) -> Option<String> {
+    let session =
+        crate::headers::header_value_str(headers, "x-claude-code-session-id").or_else(|| {
+            crate::client_session_affinity::claude_code_session_id_from_body(provider_body)
+        })?;
+    let mapped_model = provider_body.get("model")?.as_str()?;
+    let model = mapped_model.rsplit('/').next()?.trim().to_ascii_lowercase();
+    if !model.starts_with("gpt-") {
+        return None;
+    }
+    // Sub2API checks these headers before prompt_cache_key. A generated session-id
+    // would shadow even a client-supplied body key or a lower-priority header.
+    let session_headers = [
+        "session-id",
+        "thread-id",
+        "session_id",
+        "conversation_id",
+        "x-session-affinity",
+        "x-session-id",
+        "x-opencode-session",
+        "x-conversation-id",
+    ];
+    if session_headers
+        .iter()
+        .any(|name| crate::headers::header_value_str(headers, name).is_some())
+        || provider_body.get("prompt_cache_key").is_some_and(|value| {
+            !value.is_null() && !value.as_str().is_some_and(|text| text.trim().is_empty())
+        })
+    {
+        return None;
+    }
+    // Scope the key to the caller. System messages can change on every turn.
+    let mut hash = Sha256::new();
+    hash.update(b"claude-code\0");
+    hash.update(api_key_id.as_bytes());
+    hash.update(b"\0");
+    hash.update(session.as_bytes());
+    Some(format!("{:x}", hash.finalize()))
+}
+
+fn apply_claude_code_chat_session(
+    headers: &http::HeaderMap,
+    api_key_id: &str,
+    provider_body: &mut Value,
+    cache_rule_handled: bool,
+) -> BTreeMap<String, String> {
+    if cache_rule_handled {
+        return BTreeMap::new();
+    }
+    let Some(key) = claude_code_chat_cache_key(headers, api_key_id, provider_body) else {
+        return BTreeMap::new();
+    };
+    provider_body["prompt_cache_key"] = Value::String(key.clone());
+    BTreeMap::from([
+        ("session-id".to_string(), key.clone()),
+        ("x-session-affinity".to_string(), key),
+    ])
 }
 
 fn finalize_openai_chat_provider_request_body(
@@ -309,7 +373,7 @@ pub(crate) async fn resolve_local_openai_chat_candidate_payload_parts(
             }
         };
 
-        let Some(mut provider_request_body) = build_local_openai_chat_request_body(
+        let Some((mut provider_request_body, _)) = build_local_openai_chat_request_body(
             body_json,
             &prepared_candidate.mapped_model,
             upstream_is_stream,
@@ -515,15 +579,17 @@ pub(crate) async fn resolve_local_openai_chat_candidate_payload_parts(
         );
 
         let body_build_started_at = std::time::Instant::now();
-        let Some(mut provider_request_body) = build_local_openai_chat_request_body(
-            body_json,
-            &prepared_candidate.mapped_model,
-            upstream_is_stream,
-            force_body_stream_field,
-            transport.endpoint.body_rules.as_ref(),
-            effective_headers,
-            false,
-        ) else {
+        let Some((mut provider_request_body, cache_key_handled)) =
+            build_local_openai_chat_request_body(
+                body_json,
+                &prepared_candidate.mapped_model,
+                upstream_is_stream,
+                force_body_stream_field,
+                transport.endpoint.body_rules.as_ref(),
+                effective_headers,
+                false,
+            )
+        else {
             mark_skipped_local_openai_chat_candidate_with_extra_data(
                 state,
                 input,
@@ -589,6 +655,12 @@ pub(crate) async fn resolve_local_openai_chat_candidate_payload_parts(
             return Ok(None);
         };
 
+        let extra_headers = apply_claude_code_chat_session(
+            effective_headers,
+            &input.auth_context.api_key_id,
+            &mut provider_request_body,
+            cache_key_handled,
+        );
         let Some(resolved_headers) =
             build_standard_provider_request_headers(StandardProviderRequestHeadersInput {
                 transport,
@@ -597,7 +669,7 @@ pub(crate) async fn resolve_local_openai_chat_candidate_payload_parts(
                 headers: effective_headers,
                 auth_header: &prepared_candidate.auth_header,
                 auth_value: &prepared_candidate.auth_value,
-                extra_headers: &BTreeMap::new(),
+                extra_headers: &extra_headers,
                 header_rules: transport.endpoint.header_rules.as_ref(),
                 provider_request_body: &provider_request_body,
                 original_request_body: body_json,
@@ -817,7 +889,7 @@ pub(crate) async fn resolve_local_openai_chat_candidate_payload_parts(
         }
     };
 
-    let Some((mut provider_request_body, body_rules_handled_cache_control)) =
+    let Some((mut provider_request_body, cache_rule_handled)) =
         build_cross_format_openai_chat_request_body_with_cache_rule_tracking(
             body_json,
             &prepared_candidate.mapped_model,
@@ -873,7 +945,7 @@ pub(crate) async fn resolve_local_openai_chat_candidate_payload_parts(
         body_json,
         transport,
         &prepared_candidate.mapped_model,
-        body_rules_handled_cache_control,
+        cache_rule_handled,
     ) {
         mark_skipped_local_openai_chat_candidate_with_extra_data(
             state,
@@ -983,6 +1055,21 @@ pub(crate) async fn resolve_local_openai_chat_candidate_payload_parts(
         .await;
         return Ok(None);
     };
+    let extra_headers = if provider_api_format == "openai:responses"
+        && !transport
+            .provider
+            .provider_type
+            .eq_ignore_ascii_case("codex")
+    {
+        apply_claude_code_chat_session(
+            effective_headers,
+            &input.auth_context.api_key_id,
+            &mut provider_request_body,
+            cache_rule_handled,
+        )
+    } else {
+        BTreeMap::new()
+    };
     let Some(resolved_headers) =
         build_standard_provider_request_headers(StandardProviderRequestHeadersInput {
             transport,
@@ -991,7 +1078,7 @@ pub(crate) async fn resolve_local_openai_chat_candidate_payload_parts(
             headers: effective_headers,
             auth_header: &prepared_candidate.auth_header,
             auth_value: &prepared_candidate.auth_value,
-            extra_headers: &BTreeMap::new(),
+            extra_headers: &extra_headers,
             header_rules: transport.endpoint.header_rules.as_ref(),
             provider_request_body: &provider_request_body,
             original_request_body: body_json,
@@ -2617,6 +2704,255 @@ mod tests {
 
         assert_eq!(payload.provider_request_body["model"], "gpt-5.6-sol");
         assert_eq!(payload.provider_request_body["reasoning_effort"], "high");
+    }
+
+    #[tokio::test]
+    async fn cache_regression_claude_code_chat_keeps_a_stable_upstream_key() {
+        let state = AppState::new().unwrap();
+        let (parts, _) = http::Request::post("/v1/chat/completions")
+            .header("x-claude-code-session-id", "claude-session")
+            .body(())
+            .unwrap()
+            .into_parts();
+        let mut input = sample_input();
+        input.requested_model = "gpt-5.6-sol".to_string();
+        let eligible = sample_openai_chat_eligible("custom");
+        let mut messages = vec![json!({"role":"system","content":"initial"})];
+        let mut responses = sample_openai_chat_eligible("custom");
+        responses.provider_api_format = "openai:responses".into();
+        responses.candidate.endpoint_api_format = responses.provider_api_format.clone();
+        let transport = Arc::make_mut(&mut responses.transport);
+        transport.endpoint.api_format = responses.provider_api_format.clone();
+        transport.endpoint.endpoint_kind = Some("responses".into());
+        transport.key.api_formats = Some(vec![responses.provider_api_format.clone()]);
+        let mut first_key = None;
+        for turn in 1..=32 {
+            messages.push(json!({"role":"system","content":format!("update {turn}")}));
+            messages.push(json!({"role":"user","content":"continue"}));
+            let stream = turn % 2 == 0;
+            let body = json!({"model":input.requested_model,"messages":messages,"stream":stream});
+            let (plan, report) = if stream {
+                (OPENAI_CHAT_STREAM_PLAN_KIND, "openai_chat_stream_success")
+            } else {
+                ("openai_chat_sync", "openai_chat_sync_success")
+            };
+            let payload = resolve_local_openai_chat_candidate_payload_parts(
+                &state,
+                &parts,
+                "trace",
+                &body,
+                &input,
+                None,
+                &eligible,
+                0,
+                "candidate",
+                plan,
+                report,
+                stream,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let key = payload.provider_request_body["prompt_cache_key"]
+                .as_str()
+                .expect("upstream prompt_cache_key");
+            assert!(!key.is_empty());
+            assert_eq!(
+                key,
+                first_key.get_or_insert_with(|| key.to_string()).as_str()
+            );
+            assert_eq!(payload.provider_request_headers["session-id"], key);
+            assert_eq!(payload.provider_request_headers["x-session-affinity"], key);
+            assert_eq!(payload.provider_request_body["messages"], body["messages"]);
+            let converted = resolve_local_openai_chat_candidate_payload_parts(
+                &state,
+                &parts,
+                "trace",
+                &body,
+                &input,
+                None,
+                &responses,
+                0,
+                "candidate",
+                plan,
+                report,
+                stream,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(converted.provider_request_body["prompt_cache_key"], key);
+            assert_eq!(converted.provider_request_headers["session-id"], key);
+            assert_eq!(
+                converted.provider_request_headers["x-session-affinity"],
+                key
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_code_chat_fallback_respects_individual_session_fields_and_matching_rules() {
+        let state = AppState::new().unwrap();
+        let mut input = sample_input();
+        input.requested_model = "gpt-5.6-sol".to_string();
+        for (name, expected_fallback) in [
+            ("session-id", false),
+            ("session_id", false),
+            ("conversation_id", false),
+            ("x-session-affinity", false),
+            ("x-session-id", false),
+            ("x-opencode-session", false),
+            ("x-conversation-id", false),
+            ("prompt_cache_key", false),
+            ("mapped-away", false),
+            ("drop", false),
+            ("unmatched-drop", true),
+        ] {
+            let mut request = http::Request::post("/v1/chat/completions")
+                .header("x-claude-code-session-id", "claude-session");
+            let mut body = json!({
+                "model": input.requested_model,
+                "messages": [{"role":"user","content":"hello"}],
+                "stream": false,
+            });
+            let mut eligible = sample_openai_chat_eligible("custom");
+            let rules = match name {
+                "mapped-away" => {
+                    Some(json!([{"action":"set","path":"model","value":"deepseek-chat"}]))
+                }
+                "drop" | "unmatched-drop" => Some(json!([{
+                    "action":"drop", "path":"prompt_cache_key",
+                    "condition":{"path":"stream","op":"eq","value":name == "unmatched-drop"}
+                }])),
+                "prompt_cache_key" => {
+                    body[name] = json!("explicit");
+                    None
+                }
+                _ => {
+                    request = request.header(name, "explicit");
+                    None
+                }
+            };
+            Arc::make_mut(&mut eligible.transport).endpoint.body_rules = rules;
+            let (parts, _) = request.body(()).unwrap().into_parts();
+            let payload = resolve_local_openai_chat_candidate_payload_parts(
+                &state,
+                &parts,
+                "trace",
+                &body,
+                &input,
+                None,
+                &eligible,
+                0,
+                "candidate",
+                "openai_chat_sync",
+                "openai_chat_sync_success",
+                false,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let headers = &payload.provider_request_headers;
+            if expected_fallback {
+                assert_eq!(
+                    payload.provider_request_body["prompt_cache_key"],
+                    headers["session-id"]
+                );
+                assert_eq!(headers["session-id"], headers["x-session-affinity"]);
+            } else {
+                for key in ["session-id", "x-session-affinity"] {
+                    assert_eq!(
+                        headers.get(key).map(String::as_str),
+                        (name == key).then_some("explicit"),
+                        "{name}"
+                    );
+                }
+                assert_eq!(
+                    payload.provider_request_body["prompt_cache_key"], body["prompt_cache_key"],
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_code_chat_preserves_explicit_cache_and_routing_fields() {
+        let state = AppState::new().unwrap();
+        let (parts, _) = http::Request::post("/v1/chat/completions")
+            .header("x-claude-code-session-id", "claude-session")
+            .header("session-id", "client-session")
+            .header("x-session-affinity", "client-affinity")
+            .body(())
+            .unwrap()
+            .into_parts();
+        let mut input = sample_input();
+        input.requested_model = "gpt-5.6-sol".to_string();
+        let body = json!({
+            "model": input.requested_model,
+            "prompt_cache_key": "client-cache",
+            "messages": [{"role":"user","content":"hello"}],
+        });
+        let payload = resolve_local_openai_chat_candidate_payload_parts(
+            &state,
+            &parts,
+            "trace",
+            &body,
+            &input,
+            None,
+            &sample_openai_chat_eligible("custom"),
+            0,
+            "candidate",
+            "openai_chat_sync",
+            "openai_chat_sync_success",
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            payload.provider_request_headers["session-id"],
+            "client-session"
+        );
+        assert_eq!(
+            payload.provider_request_headers["x-session-affinity"],
+            "client-affinity"
+        );
+        assert_eq!(
+            payload.provider_request_body["prompt_cache_key"],
+            "client-cache"
+        );
+    }
+
+    #[test]
+    fn claude_code_chat_cache_key_is_scoped_to_the_caller_and_session() {
+        let mut headers = http::HeaderMap::new();
+        let body = json!({"model":"gpt-5"});
+        assert!(claude_code_chat_cache_key(&headers, "a", &body).is_none());
+        headers.insert("x-claude-code-session-id", "one".parse().unwrap());
+        assert!(
+            claude_code_chat_cache_key(&headers, "a", &json!({"model":"deepseek-chat"})).is_none()
+        );
+        let key = claude_code_chat_cache_key(&headers, "a", &body).unwrap();
+        let metadata_body = json!({"model":"gpt-5","metadata":{
+            "user_id":json!({"session_id":"one","parent_session_id":"other"}).to_string()
+        }});
+        assert_eq!(
+            claude_code_chat_cache_key(&http::HeaderMap::new(), "a", &metadata_body).as_deref(),
+            Some(key.as_str())
+        );
+        assert_ne!(
+            key,
+            claude_code_chat_cache_key(&headers, "b", &body).unwrap()
+        );
+        headers.insert("x-claude-code-session-id", "two".parse().unwrap());
+        assert_ne!(
+            claude_code_chat_cache_key(&headers, "a", &metadata_body).as_deref(),
+            Some(key.as_str())
+        );
+        assert_ne!(
+            key,
+            claude_code_chat_cache_key(&headers, "a", &body).unwrap()
+        );
     }
 
     #[tokio::test]

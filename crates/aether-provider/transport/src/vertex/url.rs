@@ -187,11 +187,7 @@ fn build_vertex_api_key_query(
     merge_query_string(&mut merged, request_query);
     merged.remove("beta");
     merged.insert("key".to_string(), api_key.to_string());
-    if stream {
-        merged
-            .entry("alt".to_string())
-            .or_insert_with(|| "sse".to_string());
-    }
+    normalize_stream_query(&mut merged, stream);
 
     let mut serializer = form_urlencoded::Serializer::new(String::new());
     for (key, value) in merged {
@@ -210,11 +206,7 @@ fn build_vertex_service_account_query(request_query: Option<&str>, stream: bool)
     merge_query_string(&mut merged, request_query);
     merged.remove("beta");
     merged.remove("key");
-    if stream {
-        merged
-            .entry("alt".to_string())
-            .or_insert_with(|| "sse".to_string());
-    }
+    normalize_stream_query(&mut merged, stream);
 
     let mut serializer = form_urlencoded::Serializer::new(String::new());
     for (key, value) in merged {
@@ -225,6 +217,16 @@ fn build_vertex_service_account_query(request_query: Option<&str>, stream: bool)
         None
     } else {
         Some(query)
+    }
+}
+
+fn normalize_stream_query(query: &mut BTreeMap<String, String>, stream: bool) {
+    if stream {
+        query.entry("alt".into()).or_insert_with(|| "sse".into());
+    } else {
+        query.retain(|key, value| {
+            !(key.eq_ignore_ascii_case("alt") && value.eq_ignore_ascii_case("sse"))
+        });
     }
 }
 
@@ -247,6 +249,22 @@ mod tests {
         build_vertex_service_account_gemini_content_url, resolve_vertex_service_account_region,
     };
     use crate::vertex::VertexServiceAccountAuthConfig;
+
+    #[test]
+    fn gemini_compat_vertex_sync_drops_only_sse() {
+        assert_eq!(
+            super::build_vertex_service_account_query(Some("alt=sse&trace=1"), false).as_deref(),
+            Some("trace=1")
+        );
+        assert_eq!(
+            super::build_vertex_api_key_query("example", Some("alt=sse"), false).as_deref(),
+            Some("key=example")
+        );
+        assert_eq!(
+            super::build_vertex_service_account_query(Some("alt=json"), false).as_deref(),
+            Some("alt=json")
+        );
+    }
 
     #[test]
     fn builds_vertex_gemini_api_key_stream_url() {

@@ -47,6 +47,9 @@ pub fn build_gemini_cli_v1internal_url(
                 || value.is_empty()
                 || key.eq_ignore_ascii_case("beta")
                 || key.eq_ignore_ascii_case("key")
+                || (!action.is_stream()
+                    && key.eq_ignore_ascii_case("alt")
+                    && value.eq_ignore_ascii_case("sse"))
             {
                 continue;
             }
@@ -107,7 +110,10 @@ mod tests {
             build_gemini_cli_v1internal_url(
                 "https://cloudcode-pa.googleapis.com",
                 GeminiCliRequestUrlAction::GenerateContent,
-                None,
+                Some(&std::collections::BTreeMap::from([(
+                    "alt".into(),
+                    "sse".into()
+                )])),
             )
             .as_deref(),
             Some("https://cloudcode-pa.googleapis.com/v1internal:generateContent")

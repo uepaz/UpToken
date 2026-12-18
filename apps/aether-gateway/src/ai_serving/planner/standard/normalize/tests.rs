@@ -474,7 +474,7 @@ fn final_openai_provider_contract_uses_the_mapped_model_for_reasoning() {
         "messages": [{"role": "user", "content": "hello"}],
         "reasoning_effort": "minimal"
     });
-    let minimal = build_local_openai_chat_request_body(
+    let (minimal, _) = build_local_openai_chat_request_body(
         &minimal,
         "gpt-5.6-terra",
         false,

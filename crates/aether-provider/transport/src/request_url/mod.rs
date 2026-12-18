@@ -58,7 +58,7 @@ pub fn build_transport_request_url(
     transport: &GatewayProviderTransportSnapshot,
     params: TransportRequestUrlParams<'_>,
 ) -> Option<String> {
-    build_transport_request_url_inner(transport, params, false)
+    build_transport_request_url_inner(transport, params, None)
 }
 
 pub fn build_transport_request_url_for_request_body(
@@ -66,9 +66,7 @@ pub fn build_transport_request_url_for_request_body(
     params: TransportRequestUrlParams<'_>,
     provider_request_body: Option<&Value>,
 ) -> Option<String> {
-    let gemini_embedding_batch =
-        gemini_embedding_request_body_uses_batch(params.provider_api_format, provider_request_body);
-    build_transport_request_url_inner(transport, params, gemini_embedding_batch)
+    build_transport_request_url_inner(transport, params, provider_request_body)
 }
 
 pub fn gemini_embedding_request_body_uses_batch(
@@ -85,7 +83,7 @@ pub fn gemini_embedding_request_body_uses_batch(
 fn build_transport_request_url_inner(
     transport: &GatewayProviderTransportSnapshot,
     params: TransportRequestUrlParams<'_>,
-    gemini_embedding_batch: bool,
+    provider_request_body: Option<&Value>,
 ) -> Option<String> {
     let provider_api_format = params.provider_api_format.trim().to_ascii_lowercase();
     let normalized_provider_api_format =
@@ -116,7 +114,38 @@ fn build_transport_request_url_inner(
             return Some(url);
         }
     }
-    if let Some(url) = build_transport_hook_url(transport, params) {
+    let gemini_embedding_batch =
+        gemini_embedding_request_body_uses_batch(params.provider_api_format, provider_request_body);
+    let cached_resource = provider_request_body
+        .and_then(|body| {
+            body.get("cachedContent")
+                .or_else(|| body.get("cached_content"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|resource| resource.starts_with("projects/"));
+    let mut cached_location = None;
+    if normalized_provider_api_format == "gemini:generate_content"
+        && crate::vertex::is_vertex_service_account_transport_context(transport)
+    {
+        if let Some(resource) = cached_resource {
+            let segments = resource.split('/').collect::<Vec<_>>();
+            let ["projects", project, "locations", region, "cachedContents", id] =
+                segments.as_slice()
+            else {
+                return None;
+            };
+            if project.is_empty()
+                || id.is_empty()
+                || *region != region.trim()
+                || !crate::vertex::is_valid_vertex_region(region)
+            {
+                return None;
+            }
+            cached_location = Some(*region);
+        }
+    }
+    if let Some(url) = build_transport_hook_url(transport, params, cached_location) {
         return Some(url);
     }
 
@@ -224,7 +253,7 @@ fn build_transport_request_url_inner(
         } else {
             url
         };
-        return Some(maybe_add_gemini_stream_alt_sse(
+        return Some(normalize_gemini_stream_query(
             url,
             &provider_api_format,
             params.upstream_is_stream,
@@ -298,7 +327,7 @@ fn build_transport_request_url_inner(
         _ => None,
     }?;
 
-    Some(maybe_add_gemini_stream_alt_sse(
+    Some(normalize_gemini_stream_query(
         url,
         &provider_api_format,
         params.upstream_is_stream,
@@ -430,6 +459,7 @@ pub fn build_kiro_cross_format_upstream_url(
 fn build_transport_hook_url(
     transport: &GatewayProviderTransportSnapshot,
     params: TransportRequestUrlParams<'_>,
+    cached_location: Option<&str>,
 ) -> Option<String> {
     if let Some(api_region) = params.kiro_api_region {
         return crate::kiro::build_kiro_generate_assistant_response_url(
@@ -484,7 +514,15 @@ fn build_transport_hook_url(
                     params.request_query,
                 );
             }
-            if let Some(auth_config) = resolve_local_vertex_service_account_auth_config(transport) {
+            if let Some(mut auth_config) =
+                resolve_local_vertex_service_account_auth_config(transport)
+            {
+                if let Some(region) = cached_location {
+                    // A fully qualified Vertex cache belongs to its own region.
+                    auth_config
+                        .model_regions
+                        .insert(params.mapped_model?.trim().into(), region.into());
+                }
                 return build_vertex_service_account_gemini_content_url(
                     params.mapped_model?,
                     params.upstream_is_stream,
@@ -803,16 +841,35 @@ fn dynamic_template_value_created_dot_path_segment(
     )
 }
 
-fn maybe_add_gemini_stream_alt_sse(
+fn normalize_gemini_stream_query(
     upstream_url: String,
     provider_api_format: &str,
     upstream_is_stream: bool,
 ) -> String {
     if aether_ai_formats::normalize_api_format_alias(provider_api_format)
         != "gemini:generate_content"
-        || !upstream_is_stream
     {
         return upstream_url;
+    }
+    if !upstream_is_stream {
+        let Some((path, query)) = upstream_url.split_once('?') else {
+            return upstream_url;
+        };
+        // Preserve the spelling and order of unrelated parameters (including repeated ones).
+        let kept = query
+            .split('&')
+            .filter(|pair| {
+                !form_urlencoded::parse(pair.as_bytes()).any(|(key, value)| {
+                    key.eq_ignore_ascii_case("alt") && value.eq_ignore_ascii_case("sse")
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        return if kept.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{kept}")
+        };
     }
 
     let has_alt = upstream_url
@@ -1092,6 +1149,26 @@ mod tests {
         assert_eq!(
             url,
             "https://aiplatform.googleapis.com/v1/projects/demo-project/locations/global/publishers/google/models/gemini-3.1-pro-preview:generateContent?foo=bar"
+        );
+        let params = TransportRequestUrlParams {
+            provider_api_format: "gemini:generate_content",
+            mapped_model: Some("gemini-3.1-pro-preview"),
+            upstream_is_stream: true,
+            request_query: None,
+            kiro_api_region: None,
+            api_operation: None,
+        };
+        let body = json!({"cachedContent":"projects/demo-project/locations/us/cachedContents/123"});
+        let url =
+            build_transport_request_url_for_request_body(&transport, params, Some(&body)).unwrap();
+        assert!(url.starts_with(
+            "https://us-aiplatform.googleapis.com/v1/projects/demo-project/locations/us/"
+        ));
+        assert!(url.contains(":streamGenerateContent"));
+        let invalid = json!({"cached_content":"projects/demo-project/locations/invalid.example/cachedContents/123"});
+        assert!(
+            build_transport_request_url_for_request_body(&transport, params, Some(&invalid))
+                .is_none()
         );
     }
 
@@ -1387,6 +1464,34 @@ mod tests {
             url,
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?foo=bar"
         );
+    }
+
+    #[test]
+    fn gemini_compat_sync_drops_sse_query_for_normal_and_custom_paths() {
+        for path in [
+            None,
+            Some("/v1beta/models/{model}:streamGenerateContent?alt=sse"),
+        ] {
+            let transport = sample_transport(
+                "custom",
+                "gemini:generate_content",
+                "https://generativelanguage.googleapis.com",
+                path,
+            );
+            let url = build_transport_request_url(
+                &transport,
+                TransportRequestUrlParams {
+                    provider_api_format: "gemini:generate_content",
+                    mapped_model: Some("gemini-2.5-pro"),
+                    upstream_is_stream: false,
+                    request_query: Some("alt=sse&foo=bar"),
+                    kiro_api_region: None,
+                    api_operation: None,
+                },
+            )
+            .unwrap();
+            assert!(url.ends_with(":generateContent?foo=bar"), "{url}");
+        }
     }
 
     #[test]

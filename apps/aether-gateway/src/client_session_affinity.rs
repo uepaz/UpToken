@@ -372,6 +372,11 @@ impl ClientSessionScopeAdapter for GenericSessionScopeAdapter {
             .or_else(|| header_value_str(request.headers, "thread-id"))
             .or_else(|| header_value_str(request.headers, "session_id"))
             .or_else(|| header_value_str(request.headers, "conversation_id"))
+            .or_else(|| header_value_str(request.headers, "x-session-affinity"))
+            .or_else(|| header_value_str(request.headers, "x-session-id"))
+            .or_else(|| header_value_str(request.headers, "x-conversation-id"))
+            .or_else(|| header_value_str(request.headers, "x-deepseek-harness-session-id"))
+            .or_else(|| header_value_str(request.headers, "x-mavis-session-id"))
         {
             return Some(ClientSessionScope::new(
                 self.family(),
@@ -387,6 +392,7 @@ impl ClientSessionScopeAdapter for GenericSessionScopeAdapter {
             body,
             &[
                 &["prompt_cache_key"],
+                &["promptCacheKey"],
                 &["conversation_id"],
                 &["conversationId"],
                 &["session_id"],
@@ -449,12 +455,20 @@ impl ClientSessionScopeAdapter for ClaudeCodeSessionScopeAdapter {
             http::header::USER_AGENT.as_str(),
             "claude code",
         ) || header_value_str(request.headers, "x-claude-code-session-id").is_some()
+            || request
+                .body_json
+                .and_then(claude_code_session_id_from_body)
+                .is_some()
     }
 
     fn extract_scope(&self, request: &ClientSessionRequest<'_>) -> Option<ClientSessionScope> {
         header_value_str(request.headers, "x-claude-code-session-id")
+            .or_else(|| header_value_str(request.headers, "session-id"))
             .or_else(|| header_value_str(request.headers, "session_id"))
             .or_else(|| header_value_str(request.headers, "conversation_id"))
+            .or_else(|| header_value_str(request.headers, "x-session-affinity"))
+            .or_else(|| header_value_str(request.headers, "x-session-id"))
+            .or_else(|| header_value_str(request.headers, "x-conversation-id"))
             .map(|root_session| {
                 ClientSessionScope::new(
                     self.family(),
@@ -465,7 +479,7 @@ impl ClientSessionScopeAdapter for ClaudeCodeSessionScopeAdapter {
                 )
             })
             .or_else(|| {
-                let root_session = claude_code_session_id_from_body(request.body_json?)?;
+                let root_session = claude_metadata_session_id(request.body_json?)?;
                 Some(ClientSessionScope::new(
                     self.family(),
                     root_session,
@@ -498,10 +512,12 @@ impl ClientSessionScopeAdapter for OpenCodeSessionScopeAdapter {
             http::header::USER_AGENT.as_str(),
             "opencode",
         ) || header_value_str(request.headers, "x-opencode-session-id").is_some()
+            || header_value_str(request.headers, "x-opencode-session").is_some()
     }
 
     fn extract_scope(&self, request: &ClientSessionRequest<'_>) -> Option<ClientSessionScope> {
         let root_session = header_value_str(request.headers, "x-opencode-session-id")
+            .or_else(|| header_value_str(request.headers, "x-opencode-session"))
             .or_else(|| header_value_str(request.headers, "session_id"))?;
         let agent_id = header_value_str(request.headers, "x-opencode-agent-id");
         Some(ClientSessionScope::new(
@@ -754,13 +770,37 @@ fn scoped_from_generic_body(
     ))
 }
 
-fn claude_code_session_id_from_body(body: &Value) -> Option<&str> {
-    value_at_path(body, &["metadata", "user_id"]).and_then(|user_id| {
-        user_id
-            .rsplit_once("_session_")
-            .map(|(_, session_id)| session_id.trim())
-            .filter(|value| !value.is_empty())
-    })
+fn claude_json_session_id(user: &str) -> Option<String> {
+    let metadata: Value = serde_json::from_str(user).ok()?;
+    let session = metadata.get("session_id")?.as_str()?;
+    if session.chars().any(char::is_control) {
+        return None;
+    }
+    let session = session.trim();
+    (!session.is_empty() && session.len() <= 128).then(|| session.to_owned())
+}
+
+pub(crate) fn claude_code_session_id_from_body(body: &Value) -> Option<String> {
+    // For requests without a Claude Code fingerprint, require the full legacy
+    // envelope. A known client also supports older short user IDs.
+    let user = value_at_path(body, &["metadata", "user_id"])?;
+    if !user.starts_with('{') && !(user.starts_with("user_") && user.contains("_account_")) {
+        return None;
+    }
+    claude_metadata_session_id(body)
+}
+
+fn claude_metadata_session_id(body: &Value) -> Option<String> {
+    let user = value_at_path(body, &["metadata", "user_id"])?;
+    if user.starts_with('{') {
+        return claude_json_session_id(user);
+    }
+    user.rsplit_once("_session_")
+        .map(|(_, session_id)| session_id.trim())
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+        })
+        .map(str::to_owned)
 }
 
 fn explicit_aether_session_scope(
@@ -810,7 +850,7 @@ fn extract_codex_request_signals(request: &ClientSessionRequest<'_>) -> CodexReq
         .or(header_turn_metadata.turn_id);
     let prompt_cache_key = request
         .body_json
-        .and_then(|body| value_at_path(body, &["prompt_cache_key"]))
+        .and_then(|body| value_at_paths(body, &[&["prompt_cache_key"], &["promptCacheKey"]]))
         .map(ToOwned::to_owned);
     let session_id =
         codex_request_session_scope(request, &body_turn_metadata).map(|scope| scope.session_id);
@@ -1407,6 +1447,79 @@ mod tests {
             affinity.session_key.as_deref(),
             Some("session=claude-session")
         );
+    }
+
+    #[test]
+    fn session_compat_claude_json_metadata_and_header_priority() {
+        let body = json!({"metadata":{"user_id":json!({
+            "device_id":"device", "account_uuid":"account", "session_id":"child",
+            "parent_session_id":"parent"
+        }).to_string()}});
+        for headers in [
+            HeaderMap::new(),
+            request_headers(&[("user-agent", "Claude-Code/2")]),
+        ] {
+            let scope = client_session_scope_from_request(&headers, Some(&body)).unwrap();
+            assert_eq!(scope.session_id, "child");
+            assert_eq!(scope.source, ClientSessionSignalSource::Body);
+        }
+        let headers = request_headers(&[("x-claude-code-session-id", "explicit")]);
+        assert_eq!(
+            client_session_scope_from_request(&headers, Some(&body))
+                .unwrap()
+                .session_id,
+            "explicit"
+        );
+        let headers = request_headers(&[("user-agent", "Claude-Code/2")]);
+        for user in [
+            r#"{"parent_session_id":"parent"}"#,
+            r#"{"session_id":5}"#,
+            r#"{"session_id":"a\nb"}"#,
+            r#"{"session_id":" "#,
+        ] {
+            assert!(client_session_scope_from_request(
+                &headers,
+                Some(&json!({"metadata":{"user_id":user}}))
+            )
+            .is_none());
+        }
+    }
+
+    #[test]
+    fn session_compat_opencode_and_generic_signals() {
+        let body = json!({"promptCacheKey":"cache"});
+        assert_eq!(
+            client_session_scope_from_request(&HeaderMap::new(), Some(&body))
+                .unwrap()
+                .session_id,
+            "cache"
+        );
+        let both = json!({"promptCacheKey":"alias","prompt_cache_key":"canonical"});
+        assert_eq!(
+            codex_request_signals_from_request(&HeaderMap::new(), Some(&both))
+                .prompt_cache_key
+                .as_deref(),
+            Some("canonical")
+        );
+        assert_eq!(
+            codex_request_signals_from_request(&HeaderMap::new(), Some(&body))
+                .prompt_cache_key
+                .as_deref(),
+            Some("cache")
+        );
+        for name in [
+            "x-opencode-session",
+            "x-session-affinity",
+            "x-session-id",
+            "x-conversation-id",
+            "x-deepseek-harness-session-id",
+            "x-mavis-session-id",
+        ] {
+            let headers = request_headers(&[(name, "explicit")]);
+            let scope = client_session_scope_from_request(&headers, Some(&body)).unwrap();
+            assert_eq!(scope.session_id, "explicit", "{name}");
+            assert_eq!(scope.source, ClientSessionSignalSource::Header);
+        }
     }
 
     #[test]

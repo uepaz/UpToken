@@ -237,18 +237,7 @@ impl WireOverrides {
             }
             RequestBodyDerivedFactsAction::Clear | RequestBodyDerivedFactsAction::Preserve => {}
         }
-        metadata = attach_provider_response_body_metadata(metadata, data.response_body.as_ref());
-        metadata = attach_provider_response_model_metadata(
-            metadata,
-            request_body,
-            data.request_body_state,
-            data.api_format.as_deref(),
-            data.response_body.as_ref(),
-            data.response_body_state,
-            data.endpoint_api_format.as_deref(),
-        );
-        // Billing reads raw-body TTL before metadata regardless of capture state.
-        // Preserve that precedence independently of reasoning and tier authority.
+        // Preserve request TTL before applying the upstream response's retention.
         if let Some(cache_ttl) = body_cache_ttl {
             let object = metadata
                 .get_or_insert_with(|| Value::Object(serde_json::Map::new()))
@@ -264,6 +253,16 @@ impl WireOverrides {
                 Value::Number(cache_ttl.into()),
             );
         }
+        metadata = attach_provider_response_body_metadata(metadata, data.response_body.as_ref());
+        metadata = attach_provider_response_model_metadata(
+            metadata,
+            request_body,
+            data.request_body_state,
+            data.api_format.as_deref(),
+            data.response_body.as_ref(),
+            data.response_body_state,
+            data.endpoint_api_format.as_deref(),
+        );
         let truncated = [
             (data.request_body.as_ref(), data.request_body_state),
             (
@@ -494,6 +493,36 @@ mod tests {
     use super::*;
     use crate::event::UsageEventType;
     use crate::event_capture_budget::EventCaptureMemoryBudget;
+
+    #[test]
+    fn cache_regression_provider_retention_overrides_model_estimate() {
+        for response in [
+            json!({"prompt_cache_retention":"24h"}),
+            json!({"chunks":[{"type":"response.completed","response":{"prompt_cache_retention":"24h"}}]}),
+        ] {
+            let mut event = event();
+            event.data.provider_request_body = Some(json!({"model":"gpt-5.6-sol"}));
+            event.data.response_body = Some(response);
+            let record = crate::build_upsert_usage_record_from_event(&event).unwrap();
+            assert_eq!(
+                record.request_metadata.unwrap()["provider_cache_ttl_minutes"],
+                1440
+            );
+            event.data.response_headers = Some(json!({"large":"x".repeat(16384)}));
+            let encoded = event.to_bounded_stream_fields(8192).unwrap();
+            assert!(encoded.diagnostics_omitted);
+            let decoded = UsageEvent::from_stream_fields(&encoded.fields).unwrap();
+            assert_eq!(
+                decoded.data.request_metadata.as_ref().unwrap()["provider_cache_ttl_minutes"],
+                1440
+            );
+            let record = crate::build_upsert_usage_record_from_event(&decoded).unwrap();
+            assert_eq!(
+                record.request_metadata.unwrap()["provider_cache_ttl_minutes"],
+                1440
+            );
+        }
+    }
 
     fn event() -> UsageEvent {
         UsageEvent {

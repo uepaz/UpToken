@@ -132,7 +132,7 @@ pub fn convert_request_pure_with_context(
     let source = parse_format(source_format)?;
     let target = parse_format(target_format)?;
     validate_persistent_conversion(source, target, body)?;
-    let normalized_body = normalize_openai_responses_to_chat_body(source, target, body)?;
+    let normalized_body = normalize_openai_conversion_body(source, target, body)?;
     let request = parse_request(source_format, &normalized_body, &pure_ctx)?;
     validate_openai_responses_target_contract(target_format, &normalized_body)?;
     validate_request_conversion(
@@ -210,7 +210,7 @@ pub fn convert_request(
     } else {
         loaded_body
     };
-    let normalized_body = normalize_openai_responses_to_chat_body(source, target, &loaded_body)?;
+    let normalized_body = normalize_openai_conversion_body(source, target, &loaded_body)?;
     let normalized_body = crate::provider_compat::custom_tools::prepare_cross_format_custom(
         source.as_str(),
         target.as_str(),
@@ -308,6 +308,12 @@ pub fn convert_request(
         );
     }
     let mut value = emit_request_inner(target_format, &request, ctx)?;
+    if source == FormatId::ClaudeMessages && target == FormatId::GeminiGenerateContent {
+        crate::formats::gemini::generate_content::request::prepare_claude_tool_turns(
+            &mut value,
+            &request.model,
+        );
+    }
     if openai_to_claude && !ctx.strict_format_conversion {
         if !crate::provider_compat::prompt_cache::explicit_cache_controls_preserved(body, &value) {
             return Err(FormatError::UnsupportedField {
@@ -369,11 +375,31 @@ pub fn convert_request_with_report(
     Ok(Converted { value, report })
 }
 
-fn normalize_openai_responses_to_chat_body(
+fn normalize_openai_conversion_body(
     source: FormatId,
     target: FormatId,
     body: &Value,
 ) -> Result<Value, FormatError> {
+    if source == FormatId::OpenAiChat {
+        let mut normalized = body.clone();
+        if let Some(request) = normalized.as_object_mut() {
+            openai_chat::compatibility::normalize_client_fields(request);
+        }
+        if !matches!(
+            target,
+            FormatId::OpenAiResponses | FormatId::OpenAiResponsesCompact
+        ) {
+            return Ok(normalized);
+        }
+        openai_chat::request::normalize_legacy_functions(&mut normalized).ok_or_else(|| {
+            FormatError::UnsupportedField {
+                format: source.as_str().into(),
+                field: "function_call".into(),
+                reason: "Invalid legacy function declaration, choice or call history".into(),
+            }
+        })?;
+        return Ok(normalized);
+    }
     if !matches!(
         source,
         FormatId::OpenAiResponses | FormatId::OpenAiResponsesCompact
@@ -431,6 +457,34 @@ fn normalize_openai_responses_to_chat_body(
 
 pub(super) fn is_openai_responses_additional_tools_item(value: &Value) -> bool {
     crate::provider_compat::tool_search::is_additional_tools_item(value)
+}
+
+fn validate_claude_tool_choice(
+    source: FormatId,
+    target: FormatId,
+    request: &CanonicalRequest,
+    mapped_model: Option<&str>,
+) -> Result<(), FormatError> {
+    use crate::protocol::canonical::CanonicalToolChoice;
+    use crate::provider_compat::claude_thinking::{claude_55_family, ClaudeFamily};
+    if target == FormatId::ClaudeMessages
+        && source != target
+        && matches!(
+            request.tool_choice,
+            Some(CanonicalToolChoice::Required | CanonicalToolChoice::Tool { .. })
+        )
+        && matches!(
+            claude_55_family(mapped_model.unwrap_or(&request.model)),
+            Some(ClaudeFamily::Opus | ClaudeFamily::Sonnet)
+        )
+    {
+        return Err(FormatError::UnsupportedField {
+            format: target.as_str().into(),
+            field: "tool_choice".into(),
+            reason: "This Claude model does not support forced tool choice".into(),
+        });
+    }
+    Ok(())
 }
 
 fn validate_claude_thinking_target(
@@ -574,6 +628,7 @@ fn validate_runtime_request_conversion(
     validate_openai_prompt_cache_contract(source, body, mapped_model)?;
     validate_openai_reasoning_effort(source, target, body, mapped_model)?;
     validate_openai_responses_cross_format_input(source, target, body, strict)?;
+    validate_claude_tool_choice(source, target, request, mapped_model)?;
     if strict {
         validate_claude_thinking_target(source, target, request, mapped_model)?;
         validate_gemini_minimum_thinking_target(source, target, request, mapped_model)?;
@@ -1131,6 +1186,7 @@ fn validate_request_conversion(
         return validate_rerank_request_conversion(source, target, request, true);
     }
     validate_known_standard_request_root_fields(source, target, body)?;
+    validate_claude_tool_choice(source, target, request, mapped_model)?;
     validate_openai_responses_cross_format_input(source, target, body, true)?;
     validate_cross_format_generation_target(source, target, request)?;
     validate_openai_cross_format_store(source, target, body)?;
@@ -2329,6 +2385,24 @@ fn validate_request_extension_namespace(
             });
         };
         for key in object.keys() {
+            if source == FormatId::OpenAiChat
+                && target == FormatId::OpenAiResponses
+                && location == "request"
+                && namespace == "openai"
+                && key == "web_search_options"
+                && chat_search_options_are_mapped(&object[key])
+            {
+                continue;
+            }
+            if source == FormatId::OpenAiResponses
+                && target == FormatId::ClaudeMessages
+                && location == "tools[]"
+                && namespace == "openai_responses"
+                && key == "type"
+                && object[key] == "web_search"
+            {
+                continue;
+            }
             if openai_responses_custom_tool_key_is_cross_format_safe(
                 source, target, location, namespace, object, key,
             ) || request_extension_key_is_cross_format_safe(
@@ -2346,6 +2420,26 @@ fn validate_request_extension_namespace(
         }
     }
     Ok(())
+}
+
+fn chat_search_options_are_mapped(options: &Value) -> bool {
+    let Some(options) = options.as_object() else {
+        return false;
+    };
+    options.iter().all(|(key, value)| match key.as_str() {
+        "search_context_size" => matches!(value.as_str(), Some("low" | "medium" | "high")),
+        "user_location" => value.as_object().is_some_and(|location| {
+            location.len() == 2
+                && value["type"] == "approximate"
+                && value["approximate"].as_object().is_some_and(|fields| {
+                    fields.iter().all(|(name, value)| {
+                        matches!(name.as_str(), "city" | "country" | "region" | "timezone")
+                            && value.is_string()
+                    })
+                })
+        }),
+        _ => false,
+    })
 }
 
 fn openai_responses_custom_tool_key_is_cross_format_safe(
@@ -7869,6 +7963,193 @@ mod tests {
             .expect("disabled multi-agent config must not activate incompatibility rules");
 
         assert_eq!(converted.value["multi_agent"]["enabled"], false);
+    }
+
+    #[test]
+    fn protocol_claude_55_reasoning_and_tool_constraints() {
+        let mut body = json!({"model":"gpt-5.4","input":"hi","reasoning":{"effort":"none"}});
+        for (target, expected) in [
+            ("claude-sonnet-5-5", "between_tools"),
+            ("claude-haiku-5-5", "disabled"),
+        ] {
+            let ctx = FormatContext::default().with_mapped_model(target);
+            let result =
+                convert_request("openai:responses", "claude:messages", &body, &ctx).unwrap();
+            assert_eq!(result["thinking"]["type"], expected);
+            assert_eq!(result["output_config"]["effort"], "low");
+        }
+        body["tools"] = json!([{"type":"function","name":"test","parameters":{"type":"object"}}]);
+        for choice in [json!("required"), json!({"type":"function","name":"test"})] {
+            body["tool_choice"] = choice;
+            for target in ["claude-sonnet-5-5", "claude-opus-5.5"] {
+                let ctx = FormatContext::default().with_mapped_model(target);
+                assert!(
+                    matches!(convert_request("openai:responses","claude:messages",&body,&ctx),
+                    Err(FormatError::UnsupportedField { field, .. }) if field == "tool_choice")
+                );
+            }
+            let ctx = FormatContext::default().with_mapped_model("claude-haiku-5-5");
+            assert!(convert_request("openai:responses", "claude:messages", &body, &ctx).is_ok());
+        }
+    }
+
+    #[test]
+    fn protocol_gemini_converted_tool_turn_separates_trailing_media_and_text() {
+        let source = json!({"model":"claude","max_tokens":64,"messages":[
+            {"role":"assistant","content":[{"type":"tool_use","id":"call_plot","name":"plot","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_plot","content":[
+                {"type":"text","text":"A chart was produced."},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}},
+                {"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERg=="}}
+            ]},{"type":"text","text":"continue"}]}
+        ]});
+        for (model, image_inline) in [("gemini-2.5-pro", false), ("gemini-3-pro-preview", true)] {
+            let ctx = FormatContext::default().with_mapped_model(model);
+            let result =
+                convert_request("claude:messages", "gemini:generate_content", &source, &ctx)
+                    .unwrap();
+            let result_parts = result["contents"][1]["parts"].as_array().unwrap();
+            assert_eq!(result_parts.len(), 1);
+            let tool = &result_parts[0]["functionResponse"];
+            assert_eq!(tool["id"], "call_plot");
+            assert_eq!(tool["parts"].is_array(), image_inline);
+            let trailing = result["contents"][2]["parts"].as_array().unwrap();
+            assert_eq!(trailing.last().unwrap()["text"], "continue");
+            assert_eq!(
+                trailing[trailing.len() - 2]["inlineData"]["mimeType"],
+                "application/pdf"
+            );
+            if image_inline {
+                assert_eq!(tool["parts"][0]["inlineData"]["mimeType"], "image/png");
+            } else {
+                assert_eq!(trailing[0]["inlineData"]["mimeType"], "image/png");
+            }
+        }
+    }
+
+    #[test]
+    fn protocol_preserves_instruction_and_plain_text_cache_breakpoints() {
+        let mark = json!({"mode":"explicit"});
+        let body = json!({
+            "model":"gpt-5.6-sol", "prompt_cache_options":{"mode":"explicit","ttl":"30m"},
+            "messages":[
+                {"role":"system","content":[{"type":"text","text":"rules","prompt_cache_breakpoint":mark}]},
+                {"role":"developer","content":[{"type":"text","text":"","prompt_cache_breakpoint":mark}]},
+                {"role":"user","content":[{"type":"text","text":"one"},{"type":"text","text":"two","prompt_cache_breakpoint":mark}]}
+            ]
+        });
+        let responses = convert_request_pure("openai:chat", "openai:responses", &body)
+            .unwrap()
+            .value;
+        assert!(responses.get("instructions").is_none());
+        for (index, role) in ["system", "developer"].into_iter().enumerate() {
+            assert_eq!(responses["input"][index]["role"], role);
+            assert_eq!(
+                responses["input"][index]["content"][0]["prompt_cache_breakpoint"],
+                mark
+            );
+        }
+        let chat = convert_request_pure("openai:responses", "openai:chat", &responses)
+            .unwrap()
+            .value;
+        for index in 0..3 {
+            assert_eq!(
+                chat["messages"][index]["content"],
+                body["messages"][index]["content"]
+            );
+        }
+    }
+
+    #[test]
+    fn protocol_converts_legacy_calls_with_unique_stable_ids() {
+        let body = json!({
+            "model":"gpt-5.4","functions":[{"name":"foo","parameters":{"type":"object"}}],
+            "function_call":{"name":"foo"},
+            "messages":[
+                {"role":"assistant","function_call":{"name":"foo","arguments":"{}"}},
+                {"role":"function","name":"foo","content":"first"},
+                {"role":"assistant","function_call":{"name":"foo","arguments":"{}"}},
+                {"role":"function","name":"foo","content":"second"},
+                {"role":"assistant","tool_calls":[{"id":"call_legacy_0","type":"function","function":{"name":"foo","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"call_legacy_0","content":"modern"}
+            ]
+        });
+        let convert = || {
+            convert_request(
+                "openai:chat",
+                "openai:responses",
+                &body,
+                &FormatContext::default(),
+            )
+            .unwrap()
+        };
+        let result = convert();
+        assert_eq!(result, convert());
+        assert_eq!(result["tools"][0]["name"], "foo");
+        assert_eq!(
+            result["tool_choice"],
+            json!({"type":"function","name":"foo"})
+        );
+        let input = result["input"].as_array().unwrap();
+        assert_eq!(input.len(), 6);
+        assert_ne!(input[0]["call_id"], input[2]["call_id"]);
+        assert_ne!(input[0]["call_id"], input[4]["call_id"]);
+        for (i, output) in ["first", "second", "modern"].into_iter().enumerate() {
+            assert_eq!(input[2 * i]["call_id"], input[2 * i + 1]["call_id"]);
+            assert_eq!(input[2 * i + 1]["output"], output);
+        }
+    }
+
+    #[test]
+    fn protocol_maps_hosted_search_without_promoting_named_functions() {
+        let body = json!({"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}],
+            "web_search_options":{"search_context_size":"high","user_location":{"type":"approximate","approximate":{"city":"Paris"}}}});
+        let result = convert_request(
+            "openai:chat",
+            "openai:responses",
+            &body,
+            &FormatContext::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            result["tools"][0],
+            json!({"type":"web_search","search_context_size":"high","user_location":{"type":"approximate","city":"Paris"}})
+        );
+        let strict = FormatContext::default().with_strict_format_conversion(true);
+        let strict_result =
+            convert_request("openai:chat", "openai:responses", &body, &strict).unwrap();
+        assert_eq!(strict_result["tools"], result["tools"]);
+        let mut unsupported = body.clone();
+        unsupported["web_search_options"]["unknown_option"] = json!(true);
+        assert!(convert_request("openai:chat", "openai:responses", &unsupported, &strict).is_err());
+        let mut body = json!({"model":"gpt-5.4","input":"hi","tools":[{"type":"web_search"}]});
+        let hosted =
+            convert_request("openai:responses", "claude:messages", &body, &strict).unwrap();
+        assert_eq!(hosted["tools"][0]["type"], "web_search_20250305");
+        let mut unsupported = body.clone();
+        unsupported["tools"][0]["unknown_option"] = json!(true);
+        assert!(
+            convert_request("openai:responses", "claude:messages", &unsupported, &strict).is_err()
+        );
+        let claude = convert_request(
+            "openai:responses",
+            "claude:messages",
+            &body,
+            &FormatContext::default(),
+        )
+        .unwrap();
+        assert_eq!(claude["tools"][0]["type"], "web_search_20250305");
+        body["tools"][0] =
+            json!({"type":"function","name":"web_search","parameters":{"type":"object"}});
+        let claude = convert_request(
+            "openai:responses",
+            "claude:messages",
+            &body,
+            &FormatContext::default(),
+        )
+        .unwrap();
+        assert!(claude["tools"][0].get("input_schema").is_some());
+        assert!(claude["tools"][0].get("type").is_none());
     }
 
     #[test]

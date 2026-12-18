@@ -91,6 +91,9 @@ pub fn build_local_openai_chat_request_body_with_model_directives(
             .iter()
             .map(|(key, value)| (key.clone(), value.clone())),
     );
+    crate::formats::openai::chat::compatibility::normalize_client_fields(
+        &mut provider_request_body,
+    );
     provider_request_body.insert("model".to_string(), Value::String(mapped_model.to_string()));
     if upstream_is_stream {
         provider_request_body.insert("stream".to_string(), Value::Bool(true));
@@ -526,6 +529,100 @@ mod tests {
         build_local_openai_responses_request_body_with_model_directives,
     };
     use serde_json::{json, Value};
+
+    #[test]
+    fn chat_compat_cache_key_alias_is_canonical_on_both_openai_routes() {
+        for explicit in [false, true] {
+            let mut body = json!({"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}],"promptCacheKey":"alias"});
+            if explicit {
+                body["prompt_cache_key"] = json!("canonical");
+            }
+            let expected = if explicit { "canonical" } else { "alias" };
+            let chat = build_local_openai_chat_request_body(&body, "gpt-5.4", false).unwrap();
+            let responses = super::build_cross_format_openai_chat_request_body(
+                &body,
+                "gpt-5.4",
+                "openai:responses",
+                true,
+            )
+            .unwrap();
+            for out in [chat, responses] {
+                assert_eq!(out["prompt_cache_key"], expected);
+                assert!(out.get("promptCacheKey").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn chat_compat_mid_conversation_tools_and_flat_schemas() {
+        let body = json!({"model":"gpt-5.4","tools":[{"type":"function","name":"first","description":"original","parameters":{"type":"object"},"strict":false}],
+        "messages":[
+            {"role":"user","content":"hi"},
+            {"role":"system","tools":[{"name":"first","description":"duplicate"},{"name":"added","inputSchema":{"type":"object","properties":{"v":{"type":"string"}}}}]},
+            {"role":"developer","content":"keep","tools":[{"name":"third","input_schema":{"type":"object"}}]}
+        ]});
+        let chat = build_local_openai_chat_request_body(&body, "gpt-5.4", false).unwrap();
+        assert_eq!(chat["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            chat["messages"][1],
+            json!({"role":"developer","content":"keep"})
+        );
+        assert_eq!(chat["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(chat["tools"][0]["function"]["description"], "original");
+        assert_eq!(chat["tools"][0]["function"]["strict"], false);
+        assert_eq!(
+            chat["tools"][1]["function"]["parameters"]["properties"]["v"]["type"],
+            "string"
+        );
+        assert_eq!(chat["tools"][2]["function"]["name"], "third");
+        let responses = super::build_cross_format_openai_chat_request_body(
+            &body,
+            "gpt-5.4",
+            "openai:responses",
+            true,
+        )
+        .unwrap();
+        assert_eq!(responses["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(responses["tools"][1]["name"], "added");
+    }
+
+    #[test]
+    fn chat_compat_missing_ids_match_parallel_results_and_survive_a_new_turn() {
+        let mut body = json!({"model":"gpt-5.4","messages":[
+            {"role":"assistant","tool_calls":[
+                {"type":"function","function":{"name":"lookup","arguments":"{}"}},
+                {"id":"existing","type":"function","function":{"name":"lookup","arguments":"{}"}},
+                {"id":"","type":"function","function":{"name":"lookup","arguments":"{}"}}
+            ]},
+            {"role":"tool","tool_call_id":"existing","content":"explicit"},
+            {"role":"tool","content":"one"},
+            {"role":"tool","tool_call_id":null,"content":"two"}
+        ]});
+        let chat = build_local_openai_chat_request_body(&body, "gpt-5.4", false).unwrap();
+        let messages = &chat["messages"];
+        let calls = &messages[0]["tool_calls"];
+        assert!(calls[0]["id"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_ne!(calls[0]["id"], calls[2]["id"]);
+        assert_eq!(calls[1]["id"], "existing");
+        assert_eq!(messages[1]["tool_call_id"], "existing");
+        assert_eq!(messages[2]["tool_call_id"], calls[0]["id"]);
+        assert_eq!(messages[3]["tool_call_id"], calls[2]["id"]);
+        body["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"user","content":"next"}));
+        let next = build_local_openai_chat_request_body(&body, "gpt-5.4", true).unwrap();
+        assert_eq!(next["messages"][0]["tool_calls"], *calls);
+        let responses = super::build_cross_format_openai_chat_request_body(
+            &body,
+            "gpt-5.4",
+            "openai:responses",
+            false,
+        )
+        .unwrap();
+        assert_eq!(responses["input"][0]["call_id"], calls[0]["id"]);
+        assert_eq!(responses["input"][2]["call_id"], calls[2]["id"]);
+    }
 
     #[test]
     fn responses_planner_entry_matches_direct_standard_conversion() {
@@ -994,12 +1091,18 @@ mod tests {
             provider_request_body["include"][0],
             "reasoning.encrypted_content"
         );
-        assert_eq!(
-            provider_request_body["stream_options"]["include_usage"],
-            true
-        );
+        assert!(provider_request_body.get("stream_options").is_none());
         assert_eq!(provider_request_body["stream"], false);
         assert!(provider_request_body.get("messages").is_none());
+        let streaming = build_cross_format_openai_chat_request_body_with_model_directives(
+            &body_json,
+            "gpt-5-upstream",
+            "openai:responses",
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(streaming["stream_options"], body_json["stream_options"]);
     }
 
     #[test]

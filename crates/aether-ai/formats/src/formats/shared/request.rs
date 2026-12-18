@@ -143,6 +143,18 @@ pub fn enforce_request_body_stream_field(
     let Some(body_object) = body.as_object_mut() else {
         return;
     };
+    if !upstream_is_stream
+        && matches!(
+            crate::FormatId::parse(provider_api_format),
+            Some(
+                crate::FormatId::OpenAiChat
+                    | crate::FormatId::OpenAiResponses
+                    | crate::FormatId::OpenAiResponsesCompact
+            )
+        )
+    {
+        body_object.remove("stream_options");
+    }
     if !api_format_uses_body_stream_field(provider_api_format) {
         body_object.remove("stream");
         return;
@@ -351,6 +363,16 @@ mod tests {
                 parse_upstream_stream_policy(Some(&value)),
                 UpstreamStreamPolicy::Auto
             );
+        }
+    }
+
+    #[test]
+    fn forced_sync_removes_stream_only_options() {
+        for format in ["openai:chat", "openai:responses"] {
+            let mut body =
+                serde_json::json!({"stream":true,"stream_options":{"include_usage":true}});
+            enforce_request_body_stream_field(&mut body, format, false, true);
+            assert_eq!(body, serde_json::json!({"stream":false}));
         }
     }
 

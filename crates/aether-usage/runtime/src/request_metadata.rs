@@ -3,17 +3,18 @@ use aether_data_contracts::repository::usage::{
     extract_provider_actual_service_tier_from_response,
     extract_provider_reasoning_effort_from_body, extract_provider_response_model_from_bodies,
     extract_provider_service_tier_from_body, normalize_provider_service_tier,
-    resolve_provider_cache_ttl_minutes,
+    provider_cache_retention, resolve_provider_cache_ttl_minutes,
     sanitize_usage_request_metadata as project_usage_request_metadata,
     sanitize_usage_request_metadata_object as project_usage_request_metadata_object,
     sanitize_usage_request_metadata_ref as project_usage_request_metadata_ref,
     usage_body_capture_is_authoritative, UsageBodyCaptureState,
     BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY, CHAT_PII_REDACTION_METADATA_KEY,
-    PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY, PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY,
-    PROVIDER_REASONING_EFFORT_METADATA_KEY, PROVIDER_RESPONSE_MODEL_METADATA_KEY,
-    PROVIDER_SERVICE_TIER_METADATA_KEY, REQUESTED_REASONING_EFFORT_METADATA_KEY,
-    ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY, ROUTING_GROUP_ID_METADATA_KEY,
-    ROUTING_GROUP_NAME_METADATA_KEY, USAGE_CLIENT_FAMILY_SOURCE_METADATA_KEY,
+    PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY, PROVIDER_CACHE_RETENTION_METADATA_KEY,
+    PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY, PROVIDER_REASONING_EFFORT_METADATA_KEY,
+    PROVIDER_RESPONSE_MODEL_METADATA_KEY, PROVIDER_SERVICE_TIER_METADATA_KEY,
+    REQUESTED_REASONING_EFFORT_METADATA_KEY, ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY,
+    ROUTING_GROUP_ID_METADATA_KEY, ROUTING_GROUP_NAME_METADATA_KEY,
+    USAGE_CLIENT_FAMILY_SOURCE_METADATA_KEY,
 };
 use serde_json::{Map, Value};
 
@@ -303,6 +304,34 @@ pub(crate) fn attach_provider_response_body_metadata(
     attach_provider_actual_service_tier_metadata(metadata, actual_service_tier.as_deref())
 }
 
+fn attach_provider_cache_retention(
+    metadata: Option<Value>,
+    response: Option<&Value>,
+) -> Option<Value> {
+    // Queue consumers can refresh request estimates after the response has been trimmed.
+    let Some(retention) = provider_cache_retention(response, metadata.as_ref()).map(str::to_owned)
+    else {
+        return metadata;
+    };
+    let mut object = match metadata {
+        Some(Value::Object(object)) => object,
+        _ => Map::new(),
+    };
+    if retention == "24h" {
+        object.insert(
+            PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY.into(),
+            Value::from(24 * 60),
+        );
+    } else {
+        object.remove(PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY);
+    }
+    object.insert(
+        PROVIDER_CACHE_RETENTION_METADATA_KEY.into(),
+        Value::String(retention),
+    );
+    Some(Value::Object(object))
+}
+
 pub(crate) fn attach_provider_response_model_metadata(
     metadata: Option<Value>,
     request_body: Option<&Value>,
@@ -312,6 +341,7 @@ pub(crate) fn attach_provider_response_model_metadata(
     response_body_state: Option<UsageBodyCaptureState>,
     provider_api_format: Option<&str>,
 ) -> Option<Value> {
+    let metadata = attach_provider_cache_retention(metadata, response_body);
     let both_bodies_are_authoritative =
         usage_body_capture_is_authoritative(request_body, request_body_state)
             && usage_body_capture_is_authoritative(response_body, response_body_state);
@@ -354,6 +384,7 @@ pub(crate) fn refresh_provider_response_model_metadata(
     response_body_state: Option<UsageBodyCaptureState>,
     provider_api_format: Option<&str>,
 ) -> Option<Value> {
+    let metadata = attach_provider_cache_retention(metadata, response_body);
     let mut object = match metadata {
         Some(Value::Object(object)) => object,
         _ => Map::new(),

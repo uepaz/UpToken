@@ -188,6 +188,44 @@ impl ProviderOutboundRequestPolicyResult {
     }
 }
 
+fn filter_claude_toolset_beta(headers: &mut BTreeMap<String, String>, body: &Value) {
+    use aether_ai_formats::provider_compat::claude_thinking::{claude_55_family, ClaudeFamily};
+    const LEGACY_BETA: &str = "fine-grained-tool-streaming-2025-05-14";
+    let Some(beta) = headers.get_mut("anthropic-beta") else {
+        return;
+    };
+    if !beta.contains(LEGACY_BETA)
+        || !matches!(
+            body.get("model")
+                .and_then(Value::as_str)
+                .and_then(claude_55_family),
+            Some(ClaudeFamily::Haiku | ClaudeFamily::Sonnet)
+        )
+        || !body
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_some_and(|tools| {
+                tools.iter().any(|tool| {
+                    matches!(
+                        tool.get("type").and_then(Value::as_str),
+                        Some("computer_toolset_20260801" | "browser_toolset_20260801")
+                    )
+                })
+            })
+    {
+        return;
+    }
+    *beta = beta
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != LEGACY_BETA)
+        .collect::<Vec<_>>()
+        .join(",");
+    if beta.is_empty() {
+        headers.remove("anthropic-beta");
+    }
+}
+
 /// Applies the statically registered outbound policies for the final provider.
 ///
 /// Provider selection has already completed at this boundary. A provider with
@@ -215,6 +253,9 @@ pub fn apply_provider_outbound_request_policies(
             &profile,
             context.api_operation(),
         );
+    }
+    if aether_ai_formats::normalize_api_format_alias(provider_api_format) == "claude:messages" {
+        filter_claude_toolset_beta(provider_request_headers, provider_request_body);
     }
     if !transport
         .provider
@@ -333,6 +374,37 @@ mod tests {
                 decrypted_api_key: "secret".to_string(),
                 decrypted_auth_config: None,
             },
+        }
+    }
+
+    #[test]
+    fn stable_claude_toolsets_remove_only_incompatible_beta() {
+        let context = ProviderOutboundRequestContext::new("turn", 1);
+        let transport = sample_transport("custom");
+        for (model, tool, drop_beta) in [
+            ("claude-sonnet-5-5", "computer_toolset_20260801", true),
+            ("claude-haiku-5.5", "browser_toolset_20260801", true),
+            ("claude-sonnet-5-5", "custom", false),
+            ("claude-sonnet-4-5", "computer_toolset_20260801", false),
+        ] {
+            let betas = "feature-a,fine-grained-tool-streaming-2025-05-14,feature-b";
+            let mut headers = BTreeMap::from([("anthropic-beta".into(), betas.into())]);
+            let mut body = json!({"model":model,"tools":[{"type":tool}]});
+            apply_provider_outbound_request_policies(
+                &transport,
+                "claude:messages",
+                &context,
+                &mut headers,
+                &mut body,
+            );
+            assert_eq!(
+                headers["anthropic-beta"],
+                if drop_beta {
+                    "feature-a,feature-b"
+                } else {
+                    betas
+                }
+            );
         }
     }
 
