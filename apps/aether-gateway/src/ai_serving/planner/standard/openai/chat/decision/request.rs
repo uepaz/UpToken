@@ -58,7 +58,7 @@ use crate::ai_serving::transport::{
     GEMINI_CLI_V1INTERNAL_ENVELOPE_NAME, GROK_CHAT_PATH,
 };
 use crate::ai_serving::{
-    ai_local_execution_contract_for_formats, request_conversion_direct_auth,
+    ai_local_execution_contract_for_formats, header_value_str, request_conversion_direct_auth,
     request_conversion_kind, CandidateFailureDiagnostic, GatewayProviderTransportSnapshot,
     LocalResolvedOAuthRequestAuth, OpenAiImageOperation,
 };
@@ -109,10 +109,9 @@ fn claude_code_chat_cache_key(
     api_key_id: &str,
     provider_body: &Value,
 ) -> Option<String> {
-    let session =
-        crate::headers::header_value_str(headers, "x-claude-code-session-id").or_else(|| {
-            crate::client_session_affinity::claude_code_session_id_from_body(provider_body)
-        })?;
+    let session = header_value_str(headers, "x-claude-code-session-id").or_else(|| {
+        crate::client_session_affinity::claude_code_session_id_from_body(provider_body)
+    })?;
     let mapped_model = provider_body.get("model")?.as_str()?;
     let model = mapped_model.rsplit('/').next()?.trim().to_ascii_lowercase();
     if !model.starts_with("gpt-") {
@@ -132,7 +131,7 @@ fn claude_code_chat_cache_key(
     ];
     if session_headers
         .iter()
-        .any(|name| crate::headers::header_value_str(headers, name).is_some())
+        .any(|name| header_value_str(headers, name).is_some())
         || provider_body.get("prompt_cache_key").is_some_and(|value| {
             !value.is_null() && !value.as_str().is_some_and(|text| text.trim().is_empty())
         })

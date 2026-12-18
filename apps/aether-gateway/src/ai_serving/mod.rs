@@ -86,7 +86,7 @@ pub(crate) use self::transport::{
 };
 pub(crate) use crate::control::{GatewayControlDecision, GatewayCredentialCarrier};
 pub(crate) use crate::execution_runtime::{ConversionMode, ExecutionStrategy};
-pub(crate) use crate::headers::RequestOrigin;
+pub(crate) use crate::headers::{header_value_str, RequestOrigin};
 pub(crate) use aether_ai_serving::{
     ai_local_execution_contract_for_formats, augment_sync_report_context,
     build_ai_report_context_original_request_echo as build_report_context_original_request_echo,
