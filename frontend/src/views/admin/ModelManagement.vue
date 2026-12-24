@@ -547,10 +547,11 @@ import {
 import {
   buildMultiplierPricingSource,
   formatPriceMultiplier,
-  inferUniformTieredPricingMultiplier,
   previousOfficialPricing,
   scaleTieredPricingByMultiplier,
+  withLocalPricingOverrides,
   withPricingMultiplierConfig,
+  withSyncedPricingSource,
 } from '@/features/models/utils/modelPriceMultiplier'
 import type { TieredPricingConfig } from '@/api/endpoints/types'
 import {
@@ -1206,6 +1207,11 @@ async function handleApplyModelMultiplier(payload: {
 }) {
   const { model, multiplier, basePricing, source } = payload
   if (updatingMultiplierModelIds.value.has(model.id)) return
+  const currentTiers = model.default_tiered_pricing?.tiers
+  if (currentTiers?.length && currentTiers.length !== basePricing.tiers.length) {
+    showError(t('models.multiplier.tierCountMismatch'), t('models.multiplier.updateFailed'))
+    return
+  }
 
   const nextPending = new Set(updatingMultiplierModelIds.value)
   nextPending.add(model.id)
@@ -1270,24 +1276,22 @@ async function handleBindOfficialModel(payload: {
 
   try {
     const source = buildMultiplierPricingSource(onlineModel, model.name)
-    const inferredMultiplier = inferUniformTieredPricingMultiplier(
+    const nextPricing = withLocalPricingOverrides(
       onlineModel.tieredPricing,
       model.default_tiered_pricing,
+      previousOfficialPricing(model),
     )
-    let nextConfig = withModelsDevPricingSource(model.config, source)
-    nextConfig = withPricingMultiplierConfig(nextConfig, {
-      base_pricing: onlineModel.tieredPricing,
-      ...(inferredMultiplier !== null ? { multiplier: inferredMultiplier } : {}),
-      updated_at: new Date().toISOString(),
-    })
+    const nextConfig = withSyncedPricingSource(model.config, source, onlineModel.tieredPricing)
 
     const updatedModel = await updateGlobalModel(model.id, {
+      default_tiered_pricing: nextPricing,
       config: nextConfig,
     })
     setModelsDevPricingSource(model.id, source)
     invalidateGlobalModelsListCache?.()
     applyGlobalModelUpdate({
       ...updatedModel,
+      default_tiered_pricing: nextPricing,
       config: nextConfig,
     })
     success(t('models.multiplier.bound', {

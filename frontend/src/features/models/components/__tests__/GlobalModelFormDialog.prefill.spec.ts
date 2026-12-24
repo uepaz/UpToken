@@ -617,6 +617,54 @@ describe('GlobalModelFormDialog preset replacement', () => {
     expect(document.querySelector('[data-testid="online-pricing-source-openai"]')).not.toBeNull()
   })
 
+  it('saves a context-only edit without losing the multiplier and keeps the boundary on refresh', async () => {
+    const model = buildExistingStaleModel()
+    const base = {
+      tiers: [
+        { up_to: 272_000, input_price_per_1m: 1.2, output_price_per_1m: 6 },
+        { up_to: null, input_price_per_1m: 2.4, output_price_per_1m: 9 },
+      ],
+    }
+    model.config = {
+      models_dev_pricing_source: { provider_id: 'openai', provider_name: 'OpenAI', model_id: model.name },
+      pricing_multiplier: { multiplier: 0.5, base_pricing: base },
+    }
+    model.default_tiered_pricing = {
+      tiers: [
+        { up_to: 272_000, input_price_per_1m: 0.6, output_price_per_1m: 3 },
+        { up_to: null, input_price_per_1m: 1.2, output_price_per_1m: 4.5 },
+      ],
+    }
+    modelsDevMocks.refreshModelsDevList.mockResolvedValue([{ ...stalePreset, tieredPricing: base }])
+    const { editingModel, open } = mountDialog()
+    await settle()
+    editingModel.value = model
+    await settle()
+    const selector = 'select[aria-label*="阶梯 1 上限"]'
+    const threshold = document.querySelector<HTMLSelectElement>(selector)!
+    expect(threshold.value).toBe('272000')
+    threshold.value = '128000'
+    threshold.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    findExactButton('保存').click()
+    await settle()
+    const saved = globalModelMocks.updateGlobalModel.mock.calls[0][1]
+    expect(saved.default_tiered_pricing.tiers[0]).toEqual({
+      up_to: 128_000, input_price_per_1m: 0.6, output_price_per_1m: 3,
+    })
+    expect(saved.config.pricing_multiplier).toMatchObject({ multiplier: 0.5, base_pricing: base })
+
+    editingModel.value = { ...model, ...saved }
+    open.value = true
+    await settle()
+    expect(document.querySelector<HTMLSelectElement>(selector)?.value).toBe('128000')
+    document.querySelector<HTMLButtonElement>('[data-testid="sync-online-pricing"]')!.click()
+    await settle()
+    const refreshed = globalModelMocks.updateGlobalModel.mock.calls[1][1]
+    expect(refreshed.default_tiered_pricing.tiers[0]).toEqual({ ...base.tiers[0], up_to: 128_000 })
+    expect(refreshed.config.pricing_multiplier).toMatchObject({ multiplier: 1, base_pricing: base })
+  })
+
   it('retains the local Fast ratio through sync, save and reopening the editor', async () => {
     const model = buildExistingStaleModel()
     model.default_tiered_pricing!.processing_tiers = { priority: { price_multiplier: 5 } }

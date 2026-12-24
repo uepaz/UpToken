@@ -234,8 +234,7 @@ import { parseApiError } from '@/utils/errorParser'
 import { log } from '@/utils/logger'
 import {
   buildGlobalModelPriceSyncPlan,
-  cloneTieredPricingConfig,
-  withCurrentFastMultipliers,
+  pricingForSourceSync,
   type GlobalModelPriceSyncEntry,
 } from './global-model-form-helpers'
 import {
@@ -652,17 +651,13 @@ async function confirmBatchSyncPrices() {
   try {
     const tasks = entries.map(entry => async () => {
       try {
-        const onlinePricing = entry.onlineModel.tieredPricing
-        if (!onlinePricing) {
+        const sync = pricingForSourceSync(entry.model, entry.onlineModel, previousOfficialPricing(entry.model))
+        if (!sync) {
           throw new Error(t('models.management.batch.catalogMissingPrice'))
         }
-        const pricing = withCurrentFastMultipliers(
-          cloneTieredPricingConfig(onlinePricing),
-          entry.model.default_tiered_pricing,
-          previousOfficialPricing(entry.model),
-        )
+        const { officialPricing, pricing } = sync
         const source = buildMultiplierPricingSource(entry.onlineModel, entry.model.name)
-        const nextConfig = withSyncedPricingSource(entry.model.config, source, onlinePricing)
+        const nextConfig = withSyncedPricingSource(entry.model.config, source, officialPricing)
         const updatedModel = await updateGlobalModel(entry.model.id, {
           default_tiered_pricing: pricing,
           config: nextConfig,

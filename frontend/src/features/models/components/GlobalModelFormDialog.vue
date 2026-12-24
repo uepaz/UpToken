@@ -608,8 +608,8 @@ import {
   buildGlobalModelUpdatePayload,
   cloneTieredPricingConfig,
   findGlobalModelByName,
+  pricingForSourceSync,
   tieredPricingConfigsEqual,
-  withCurrentFastMultipliers,
 } from './global-model-form-helpers'
 import { tieredPricingHasCacheTtl, tieredPricingHasImageOutputPricing } from '../utils/tiered-pricing'
 import { useModelsDevPricingCatalog } from '../composables/useModelsDevPricingCatalog'
@@ -1241,17 +1241,15 @@ async function applyOnlinePricingModel(onlineModel: ModelsDevModelItem) {
       `在线价格包含当前计费引擎无法独立结算的${formatUnsupportedPricingFields(onlineModel.pricingUnsupportedFields)}`,
     )
   }
-  if (!onlineModel.tieredPricing?.tiers?.length) {
+  const sync = pricingForSourceSync(
+    props.model, onlineModel, previousOfficialPricing(props.model), tieredPricing.value,
+  )
+  if (!sync) {
     throw new Error(t('ui.theOnlineCatalogDoesNotProvidePricingForThisModel'))
   }
 
-  const officialPricing = onlineModel.tieredPricing
+  const { officialPricing, pricing } = sync
   const existingMultiplierConfig = getPricingMultiplierConfig(props.model.config)
-  const pricing = withCurrentFastMultipliers(
-    cloneTieredPricingConfig(officialPricing),
-    tieredPricing.value,
-    previousOfficialPricing(props.model),
-  )
   const pricingChanged = !tieredPricingConfigsEqual(
     props.model.default_tiered_pricing,
     pricing,

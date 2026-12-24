@@ -300,7 +300,65 @@ describe('ModelManagement inline price multiplier', () => {
     expect(updatedTrigger?.title).toContain('Claude Fast = 对应 Standard 阶梯价格 × 5')
   })
 
-  it('binds an alias model to an official model and immediately focuses the multiplier input', async () => {
+  it('recovers a missing multiplier from prices and keeps the edited boundary on the next change', async () => {
+    const base = {
+      tiers: [
+        { up_to: 272_000, input_price_per_1m: 1.2, output_price_per_1m: 6 },
+        { up_to: null, input_price_per_1m: 2.4, output_price_per_1m: 9 },
+      ],
+    }
+    const model = persistedModels[0]
+    model.config = { pricing_multiplier: { base_pricing: base } }
+    model.default_tiered_pricing = {
+      tiers: [
+        { up_to: 128_000, input_price_per_1m: 0.6, output_price_per_1m: 3 },
+        { up_to: null, input_price_per_1m: 1.2, output_price_per_1m: 4.5 },
+      ],
+    }
+    apiMocks.getModelsDevList.mockResolvedValue([{ ...officialOpusOnlineModel, tieredPricing: base }])
+    mountView()
+    await settle()
+    const trigger = document.querySelector<HTMLButtonElement>('[data-testid="model-multiplier-trigger-desktop-model-opus"]')!
+    expect(trigger.textContent?.trim()).toBe('0.5x')
+    trigger.click()
+    await settle()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="model-multiplier-input-desktop-model-opus"]')!
+    input.value = '0.8'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await settle()
+    expect(persistedModels[0].default_tiered_pricing.tiers).toEqual([
+      { up_to: 128_000, input_price_per_1m: 0.96, output_price_per_1m: 4.8 },
+      { up_to: null, input_price_per_1m: 1.92, output_price_per_1m: 7.2 },
+    ])
+    expect(persistedModels[0].config?.pricing_multiplier).toMatchObject({ multiplier: 0.8, base_pricing: base })
+  })
+
+  it('does not discard an extra local tier when entering a multiplier', async () => {
+    persistedModels[0].default_tiered_pricing.tiers.unshift({
+      up_to: 128_000, input_price_per_1m: 1, output_price_per_1m: 5,
+    })
+    mountView()
+    await settle()
+    const trigger = document.querySelector<HTMLButtonElement>('[data-testid="model-multiplier-trigger-desktop-model-opus"]')!
+    expect(trigger.textContent?.trim()).toBe('自定义')
+    trigger.click()
+    await settle()
+    const input = document.querySelector<HTMLInputElement>('[data-testid="model-multiplier-input-desktop-model-opus"]')!
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await settle()
+    expect(apiMocks.updateGlobalModel).not.toHaveBeenCalled()
+    expect(interactionMocks.error).toHaveBeenCalledWith(expect.stringContaining('档位数量'), expect.any(String))
+  })
+
+  it('binds official prices and context tiers before focusing the multiplier input', async () => {
+    const base = {
+      tiers: [
+        { ...officialOpusPricing.tiers[0], up_to: 272_000 },
+        { up_to: null, input_price_per_1m: 20, output_price_per_1m: 75 },
+      ],
+    }
+    apiMocks.getModelsDevList.mockResolvedValue([{ ...officialOpusOnlineModel, tieredPricing: base }])
     mountView()
     await settle()
 
@@ -318,8 +376,8 @@ describe('ModelManagement inline price multiplier', () => {
     option!.click()
     await settle()
 
-    // First call binds official model metadata without overwriting existing prices yet.
     expect(apiMocks.updateGlobalModel).toHaveBeenNthCalledWith(1, 'model-kiro', {
+      default_tiered_pricing: base,
       config: expect.objectContaining({
         streaming: true,
         models_dev_pricing_source: {
@@ -329,7 +387,8 @@ describe('ModelManagement inline price multiplier', () => {
           model_name: 'Claude Opus 5.5',
         },
         pricing_multiplier: expect.objectContaining({
-          base_pricing: officialOpusPricing,
+          multiplier: 1,
+          base_pricing: base,
         }),
       }),
     })
@@ -340,17 +399,16 @@ describe('ModelManagement inline price multiplier', () => {
     )
     expect(input).not.toBeNull()
 
-    // Blurring without editing a custom-priced model must not overwrite custom prices.
+    expect(input!.value).toBe('1')
     input!.dispatchEvent(new FocusEvent('blur'))
     await settle()
     expect(apiMocks.updateGlobalModel).toHaveBeenCalledTimes(1)
 
-    // Clicking the custom pill and entering 0.8 scales prices against official claude-opus-5-5.
-    const customTrigger = document.body.querySelector<HTMLButtonElement>(
+    const trigger = document.body.querySelector<HTMLButtonElement>(
       '[data-testid="model-multiplier-trigger-desktop-model-kiro"]',
     )
-    expect(customTrigger?.textContent?.trim()).toBe('自定义')
-    customTrigger!.click()
+    expect(trigger?.textContent?.trim()).toBe('1x')
+    trigger!.click()
     await settle()
 
     const editInput = document.body.querySelector<HTMLInputElement>(
@@ -365,12 +423,13 @@ describe('ModelManagement inline price multiplier', () => {
       default_tiered_pricing: {
         tiers: [
           {
-            up_to: null,
+            up_to: 272_000,
             input_price_per_1m: 8,
             output_price_per_1m: 40,
             cache_creation_price_per_1m: 10,
             cache_read_price_per_1m: 0.8,
           },
+          { up_to: null, input_price_per_1m: 16, output_price_per_1m: 60 },
         ],
       },
       config: expect.objectContaining({
@@ -382,7 +441,7 @@ describe('ModelManagement inline price multiplier', () => {
         },
         pricing_multiplier: expect.objectContaining({
           multiplier: 0.8,
-          base_pricing: officialOpusPricing,
+          base_pricing: base,
         }),
       }),
     })

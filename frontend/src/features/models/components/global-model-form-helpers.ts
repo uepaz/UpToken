@@ -1,7 +1,13 @@
 import type { GlobalModelCreate, GlobalModelResponse, GlobalModelUpdate } from '@/api/global-models'
-import type { TieredPricingConfig } from '@/api/endpoints/types'
+import type { PricingTier, TieredPricingConfig } from '@/api/endpoints/types'
 import type { ModelsDevModelItem } from '@/api/models-dev'
-import { onlinePricingKey, pricingSourceKey, type ModelsDevPricingSource } from '../composables/useModelsDevPricingSources'
+import {
+  getModelsDevPricingSourceFromConfig,
+  matchesPricingSource,
+  onlinePricingKey,
+  pricingSourceKey,
+  type ModelsDevPricingSource,
+} from '../composables/useModelsDevPricingSources'
 import { processingTierHasExplicitPricingData } from '../utils/tiered-pricing-editor'
 
 export const FAST_PRICING_KEYS = ['fast', 'priority', 'ultrafast'] as const
@@ -70,6 +76,39 @@ export function cloneTieredPricingConfig(
   // Presets live inside a Vue ref and can therefore be reactive proxies, which
   // structuredClone cannot clone directly. Pricing configs are JSON payloads.
   return JSON.parse(JSON.stringify(pricing)) as TieredPricingConfig
+}
+
+// Match tiers by position. Different counts have no one-to-one mapping.
+function copyBounds(target: PricingTier[] | undefined, current: PricingTier[] | undefined) {
+  if (!target || !current || target.length !== current.length) return
+  target.forEach((tier, index) => { tier.up_to = current[index].up_to })
+}
+
+export function clonePricingWithCurrentBounds(
+  pricing: TieredPricingConfig,
+  current?: TieredPricingConfig | null,
+): TieredPricingConfig {
+  const next = cloneTieredPricingConfig(pricing)
+  if (!current) return next
+  copyBounds(next.tiers, current.tiers)
+  for (const [key, overlay] of Object.entries(next.processing_tiers ?? {})) {
+    copyBounds(overlay?.tiers, current.processing_tiers?.[key]?.tiers)
+  }
+  return next
+}
+
+export function pricingForSourceSync(
+  model: GlobalModelResponse,
+  onlineModel: ModelsDevModelItem,
+  previousOfficial?: TieredPricingConfig | null,
+  current: TieredPricingConfig | null = model.default_tiered_pricing,
+) {
+  const officialPricing = onlineModel.tieredPricing
+  if (!officialPricing?.tiers?.length) return null
+  const source = getModelsDevPricingSourceFromConfig(model.config)
+  const sameSource = source && matchesPricingSource(onlineModel, source, model.name)
+  const next = clonePricingWithCurrentBounds(officialPricing, sameSource ? current : null)
+  return { officialPricing, pricing: withCurrentFastMultipliers(next, current, previousOfficial) }
 }
 
 export function findGlobalModelByName<T extends { name: string }>(
@@ -150,7 +189,7 @@ export function buildGlobalModelPriceSyncPlan(
       plan.unavailable.push(model)
     } else if (tieredPricingConfigsEqual(
       model.default_tiered_pricing,
-      withCurrentFastMultipliers(onlineModel.tieredPricing, model.default_tiered_pricing, previousPricing?.(model)),
+      pricingForSourceSync(model, onlineModel, previousPricing?.(model))?.pricing,
     )) {
       plan.unchanged.push({ model, onlineModel })
     } else {
