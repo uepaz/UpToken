@@ -314,6 +314,16 @@
                 <TableCell class="py-4">
                   <div class="flex justify-center gap-1">
                     <Button
+                      :data-testid="`ccswitch-open-${apiKey.id}`"
+                      variant="ghost"
+                      size="icon"
+                      class="h-7 w-7"
+                      :title="t('ui.importIntoCcSwitch')"
+                      @click="openCcSwitchImportDialog(apiKey)"
+                    >
+                      <Download class="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
                       variant="ghost"
                       size="icon"
                       class="h-7 w-7"
@@ -539,6 +549,15 @@
 
                 <div class="grid grid-cols-2 gap-2 pt-0.5">
                   <Button
+                    :data-testid="`ccswitch-open-mobile-${apiKey.id}`"
+                    variant="outline"
+                    size="sm"
+                    class="h-8 text-xs"
+                    @click="openCcSwitchImportDialog(apiKey)"
+                  >
+                    <Download class="mr-1.5 h-3.5 w-3.5" /> {{ t('ui.importIntoCcSwitch0e05066') }}
+                  </Button>
+                  <Button
                     variant="outline"
                     size="sm"
                     class="h-8 text-xs"
@@ -609,8 +628,9 @@
 
     <!-- 新 Key 显示对话框 -->
     <Dialog
-      v-model="showNewKeyDialog"
+      :model-value="showNewKeyDialog"
       size="lg"
+      @update:model-value="closeNewKeyDialog"
     >
       <template #header>
         <div class="border-b border-border px-6 py-4">
@@ -654,6 +674,15 @@
 
       <template #footer>
         <Button
+          data-testid="ccswitch-open-created-key"
+          variant="outline"
+          class="h-10 px-5 gap-2"
+          :disabled="!createdApiKey || !newKeyValue"
+          @click="openCcSwitchImportDialogForCreatedKey"
+        >
+          <Download class="h-4 w-4" /> {{ t('ui.importIntoCcSwitch0e05066') }}
+        </Button>
+        <Button
           class="h-10 px-5"
           @click="closeNewKeyDialog"
         >
@@ -661,6 +690,15 @@
         </Button>
       </template>
     </Dialog>
+
+    <!-- 导入 CC Switch 对话框 -->
+    <CcSwitchImportDialog
+      :open="showCcSwitchDialog"
+      :api-key="selectedCcSwitchApiKey"
+      :plain-api-key="ccSwitchPlainApiKey"
+      :get-full-api-key="adminApi.getFullApiKey"
+      @update:open="closeCcSwitchImportDialog"
+    />
 
     <!-- 一键安装并配置 CLI 对话框 -->
     <ApiKeyInstallDialog
@@ -731,11 +769,13 @@ import {
   CheckCircle,
   SquarePen,
   Search,
-  Terminal
+  Terminal,
+  Download
 } from 'lucide-vue-next'
 
 import StandaloneKeyFormDialog, { type StandaloneKeyFormData } from '@/features/api-keys/components/StandaloneKeyFormDialog.vue'
 import ApiKeyInstallDialog from '@/features/api-keys/components/ApiKeyInstallDialog.vue'
+import CcSwitchImportDialog from '@/features/api-keys/components/CcSwitchImportDialog.vue'
 import { parseApiError } from '@/utils/errorParser'
 import { formatTokens, formatRateLimitInheritable, isRateLimitInherited, isRateLimitUnlimited, formatDateTime } from '@/utils/format'
 import { log } from '@/utils/logger'
@@ -752,9 +792,13 @@ const currentPage = ref(1)
 const limit = ref(100)
 const showNewKeyDialog = ref(false)
 const showInstallDialog = ref(false)
+const showCcSwitchDialog = ref(false)
 const newKeyValue = ref('')
+const createdApiKey = ref<AdminApiKey | null>(null)
 const keyInput = ref<HTMLInputElement>()
 const selectedInstallApiKey = ref<AdminApiKey | null>(null)
+const selectedCcSwitchApiKey = ref<AdminApiKey | null>(null)
+const ccSwitchPlainApiKey = ref('')
 
 // 统一的表单对话框状态
 const showKeyFormDialog = ref(false)
@@ -895,6 +939,24 @@ function handlePageChange(page: number) {
 function openInstallDialog(apiKey: AdminApiKey) {
   selectedInstallApiKey.value = apiKey
   showInstallDialog.value = true
+}
+
+function openCcSwitchImportDialog(apiKey: AdminApiKey, plainApiKey = '') {
+  selectedCcSwitchApiKey.value = apiKey
+  ccSwitchPlainApiKey.value = plainApiKey
+  showCcSwitchDialog.value = true
+}
+
+function openCcSwitchImportDialogForCreatedKey() {
+  if (!createdApiKey.value || !newKeyValue.value) return
+  openCcSwitchImportDialog(createdApiKey.value, newKeyValue.value)
+  closeNewKeyDialog()
+}
+
+function closeCcSwitchImportDialog() {
+  showCcSwitchDialog.value = false
+  selectedCcSwitchApiKey.value = null
+  ccSwitchPlainApiKey.value = ''
 }
 
 async function toggleApiKey(apiKey: AdminApiKey) {
@@ -1109,6 +1171,7 @@ async function copyKeyPrefix(apiKey: AdminApiKey) {
 function closeNewKeyDialog() {
   showNewKeyDialog.value = false
   newKeyValue.value = ''
+  createdApiKey.value = null
 }
 
 function isBalanceLimited(apiKey: AdminApiKey): boolean {
@@ -1223,8 +1286,9 @@ async function handleKeyFormSubmit(data: StandaloneKeyFormData) {
         ip_rules: data.ip_rules,
         feature_settings: data.feature_settings ?? null
       }
-      const response = await adminApi.createStandaloneApiKey(createData)
-      newKeyValue.value = response.key
+      const { key, ...created } = await adminApi.createStandaloneApiKey(createData)
+      createdApiKey.value = created
+      newKeyValue.value = key
       showNewKeyDialog.value = true
       success(t('ui.standaloneKeyCreated'))
       await refreshApiKeys()

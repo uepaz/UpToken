@@ -221,6 +221,40 @@ describe('MyApiKeys CC Switch import', () => {
     expect(config.split('\n').find((line: string) => line.startsWith('name = '))).toBe('name = "UpToken"')
   })
 
+  it('shows and applies the Codex native image_gen compatibility toggle in CC Switch import', async () => {
+    meApiMock.getApiKeys.mockResolvedValue([apiKey()])
+    meApiMock.getFullApiKey.mockResolvedValue({ key: 'sk-import-imagegen' })
+
+    await mountMyApiKeys()
+    document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-open-user-key-1"]')!.click()
+    await flushPromises()
+
+    expect(document.querySelector('[data-testid="ccswitch-codex-native-imagegen-switch"]')).toBeNull()
+
+    document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-target-codex"]')!.click()
+    await flushPromises()
+
+    const toggle = document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-codex-native-imagegen-switch"]')
+    expect(toggle).not.toBeNull()
+    expect(toggle?.getAttribute('aria-checked')).toBe('false')
+
+    toggle!.click()
+    await flushPromises()
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+
+    document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-confirm"]')!.click()
+    await flushPromises()
+
+    const buildImportUrl = vi.mocked(buildCcSwitchProviderImportUrl)
+    expect(buildImportUrl).toHaveBeenCalledOnce()
+    const params = new URL(buildImportUrl.mock.results[0].value).searchParams
+    const { config } = JSON.parse(Buffer.from(params.get('config')!, 'base64url').toString('utf8'))
+    expect(config).toContain('requires_openai_auth = false')
+    expect(config).toContain('experimental_bearer_token = "sk-import-imagegen"')
+    expect(config).toContain('x-openai-actor-authorization = "local-relay-imagegen-opt-in-not-an-openai-credential"')
+    expect(config).toContain('direct_only_tool_namespaces = ["image_gen"]')
+  })
+
   it('does not fall back to an unlisted model when no available models are returned', async () => {
     meApiMock.getApiKeys.mockResolvedValue([apiKey()])
     meApiMock.getAvailableModels.mockResolvedValueOnce({
@@ -296,6 +330,31 @@ it('uses the public site name in the one-click installer dialog', async () => {
   await flushPromises()
 
   expect(document.body.textContent).toContain('UpToken 会生成有效期为 15 分钟的一次性安装码')
+  expect(document.querySelector('[data-testid="install-codex-native-imagegen-switch"]')).toBeNull()
+
+  Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
+    .find(button => button.textContent?.trim() === 'Codex')
+    ?.click()
+  await flushPromises()
+
+  const toggle = document.querySelector<HTMLButtonElement>('[data-testid="install-codex-native-imagegen-switch"]')
+  expect(toggle).not.toBeNull()
+  expect(toggle?.getAttribute('aria-checked')).toBe('false')
+  expect(meApiMock.createApiKeyInstallSession).toHaveBeenLastCalledWith(
+    'user-key-1',
+    { target_cli: 'codex_cli', target_system: expect.any(String) },
+  )
+
+  toggle!.click()
+  await flushPromises()
+
+  expect(meApiMock.createApiKeyInstallSession).toHaveBeenLastCalledWith(
+    'user-key-1',
+    expect.objectContaining({
+      target_cli: 'codex_cli',
+      codex_native_image_gen: true,
+    }),
+  )
 })
 
 describe('MyApiKeys routing groups', () => {

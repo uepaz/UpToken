@@ -173,15 +173,18 @@ pub(super) async fn handle_users_me_available_models(
     let (skip, limit, search, include_model_status) =
         parse_users_me_available_models_query(request_context.request_query_string.as_deref());
 
-    let effective_policies = if auth.user.role.eq_ignore_ascii_case("admin") {
-        None
-    } else {
+    let is_admin = auth.user.role.eq_ignore_ascii_case("admin");
+    let standalone_key_id = query_param_value(
+        request_context.request_query_string.as_deref(),
+        "standalone_key_id",
+    );
+    let (allowed_providers, allowed_models) = if !is_admin {
         match state
             .data
             .resolve_user_effective_list_policies(&auth.user)
             .await
         {
-            Ok(value) => Some(value),
+            Ok(policies) => (policies.allowed_providers, policies.allowed_models),
             Err(err) => {
                 return build_auth_error_response(
                     http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -190,45 +193,50 @@ pub(super) async fn handle_users_me_available_models(
                 )
             }
         }
-    };
-    let provider_model_ids = if auth.user.role.eq_ignore_ascii_case("admin") {
-        None
-    } else {
-        match resolve_users_me_allowed_global_model_ids(
-            state,
-            effective_policies
-                .as_ref()
-                .and_then(|policies| policies.allowed_providers.as_deref()),
-        )
-        .await
+    } else if let Some(key_id) = standalone_key_id {
+        // Admin CC Switch imports use the standalone key's scope before pagination.
+        match state
+            .find_auth_api_key_export_standalone_record_by_id(&key_id)
+            .await
         {
-            Ok(value) => value,
-            Err(response) => return response,
+            Ok(Some(key)) => (
+                key.allowed_providers.filter(|items| !items.is_empty()),
+                key.allowed_models.filter(|items| !items.is_empty()),
+            ),
+            Ok(None) => {
+                return build_auth_error_response(
+                    http::StatusCode::NOT_FOUND,
+                    "独立密钥不存在",
+                    false,
+                )
+            }
+            Err(_) => {
+                return build_auth_error_response(
+                    http::StatusCode::SERVICE_UNAVAILABLE,
+                    USERS_ME_MODEL_CATALOG_UNAVAILABLE_DETAIL,
+                    false,
+                )
+            }
         }
-    };
-    let allowed_models: Option<BTreeSet<String>> = if auth.user.role.eq_ignore_ascii_case("admin") {
-        None
     } else {
-        effective_policies
-            .as_ref()
-            .and_then(|policies| policies.allowed_models.as_ref())
-            .map(|models: &Vec<String>| {
-                models
-                    .iter()
-                    .map(|value: &String| value.trim().to_ascii_lowercase())
-                    .filter(|value: &String| !value.is_empty())
-                    .collect::<BTreeSet<_>>()
-            })
+        (None, None)
     };
-
-    let hide_mapping_config = !auth.user.role.eq_ignore_ascii_case("admin");
-
+    let provider_model_ids = match resolve_users_me_allowed_global_model_ids(
+        state,
+        allowed_providers.as_deref(),
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let hide_mapping_config = !is_admin;
     let allowed_models: Option<BTreeSet<String>> = allowed_models.map(|models| {
         models
             .into_iter()
             .map(|value| value.trim().to_ascii_lowercase())
             .filter(|value| !value.is_empty())
-            .collect::<BTreeSet<_>>()
+            .collect()
     });
 
     let page = if provider_model_ids.is_none() && allowed_models.is_none() {
