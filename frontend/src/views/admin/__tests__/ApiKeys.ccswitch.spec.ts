@@ -283,8 +283,8 @@ describe('Admin ApiKeys CC Switch import', () => {
     codexButton?.click()
     await flushPromises()
 
-    document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-codex-native-imagegen-switch"]')?.click()
-    await flushPromises()
+    const toggle = document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-codex-native-imagegen-switch"]')
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
 
     document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-confirm"]')?.click()
     await flushPromises()
