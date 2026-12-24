@@ -124,9 +124,9 @@ describe('ccswitchImport', () => {
       '[model_providers.uptoken]',
       'name = "UpToken"',
       'base_url = "https://aether.example.com/v1"',
-      'model_catalog_url = "https://aether.example.com/codex/models"',
+      'wire_api = "responses"',
     ].join('\n'))
-    expect(config.config).toContain('wire_api = "responses"')
+    expect(config.config).not.toContain('model_catalog_url')
     expect(config.config).toContain('requires_openai_auth = true')
     expect(config.config).not.toContain('experimental_bearer_token')
     expect(config.config).not.toContain('x-openai-actor-authorization')

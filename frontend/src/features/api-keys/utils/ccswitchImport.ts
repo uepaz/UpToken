@@ -140,7 +140,6 @@ function buildCodexToml(
     '[model_providers.uptoken]',
     `name = ${quoteTomlString(providerName)}`,
     `base_url = ${quoteTomlString(aetherV1BaseUrl(baseUrl))}`,
-    `model_catalog_url = ${quoteTomlString(`${normalizedBaseUrl(baseUrl)}/codex/models`)}`,
     'wire_api = "responses"',
     `requires_openai_auth = ${codexNativeImageGen ? 'false' : 'true'}`,
   ]

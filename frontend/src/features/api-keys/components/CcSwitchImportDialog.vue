@@ -128,19 +128,14 @@
 
       <div
         v-if="targetApp === 'codex'"
-        class="flex items-start justify-between gap-4 rounded-lg border border-border/60 bg-muted/20 p-3.5"
+        class="flex items-center justify-between gap-4 rounded-lg border border-border/60 bg-muted/20 p-3.5"
       >
-        <div class="space-y-1">
-          <Label
-            for="ccswitch-codex-native-imagegen"
-            class="text-sm font-medium cursor-pointer"
-          >
-            {{ t('ui.codexNativeImageGenCompat') }}
-          </Label>
-          <p class="text-xs text-muted-foreground leading-relaxed">
-            {{ t('ui.codexNativeImageGenCcSwitchHint') }}
-          </p>
-        </div>
+        <Label
+          for="ccswitch-codex-native-imagegen"
+          class="text-sm font-medium cursor-pointer"
+        >
+          {{ t('ui.codexNativeImageGenTool') }}
+        </Label>
         <Switch
           id="ccswitch-codex-native-imagegen"
           v-model="codexNativeImageGen"
@@ -242,7 +237,7 @@ interface CcSwitchModelField {
 }
 
 const targetApp = ref<CcSwitchTargetApp>('claude')
-const codexNativeImageGen = ref(false)
+const codexNativeImageGen = ref(true)
 const providerName = ref('')
 const providerNameDirty = ref(false)
 const siteName = ref('')
@@ -403,7 +398,7 @@ function isMissingFullApiKeyError(message: string): boolean {
 
 function resetDialogState() {
   targetApp.value = 'claude'
-  codexNativeImageGen.value = false
+  codexNativeImageGen.value = true
   providerNameDirty.value = false
   providerName.value = siteName.value
   baseUrl.value = ''

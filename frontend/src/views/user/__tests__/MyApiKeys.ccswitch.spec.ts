@@ -221,7 +221,7 @@ describe('MyApiKeys CC Switch import', () => {
     expect(config.split('\n').find((line: string) => line.startsWith('name = '))).toBe('name = "UpToken"')
   })
 
-  it('shows and applies the Codex native image_gen compatibility toggle in CC Switch import', async () => {
+  it('enables the Codex native image_gen tool toggle by default and allows turning it off', async () => {
     meApiMock.getApiKeys.mockResolvedValue([apiKey()])
     meApiMock.getFullApiKey.mockResolvedValue({ key: 'sk-import-imagegen' })
 
@@ -236,23 +236,42 @@ describe('MyApiKeys CC Switch import', () => {
 
     const toggle = document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-codex-native-imagegen-switch"]')
     expect(toggle).not.toBeNull()
-    expect(toggle?.getAttribute('aria-checked')).toBe('false')
-
-    toggle!.click()
-    await flushPromises()
     expect(toggle?.getAttribute('aria-checked')).toBe('true')
+    expect(document.body.textContent).toContain('启用 Codex 原生生图工具')
+    expect(document.body.textContent).not.toContain('experimental_bearer_token')
 
     document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-confirm"]')!.click()
     await flushPromises()
 
     const buildImportUrl = vi.mocked(buildCcSwitchProviderImportUrl)
     expect(buildImportUrl).toHaveBeenCalledOnce()
-    const params = new URL(buildImportUrl.mock.results[0].value).searchParams
-    const { config } = JSON.parse(Buffer.from(params.get('config')!, 'base64url').toString('utf8'))
-    expect(config).toContain('requires_openai_auth = false')
-    expect(config).toContain('experimental_bearer_token = "sk-import-imagegen"')
-    expect(config).toContain('x-openai-actor-authorization = "local-relay-imagegen-opt-in-not-an-openai-credential"')
-    expect(config).toContain('direct_only_tool_namespaces = ["image_gen"]')
+    const enabledParams = new URL(buildImportUrl.mock.results[0].value).searchParams
+    const { config: enabledConfig } = JSON.parse(Buffer.from(enabledParams.get('config')!, 'base64url').toString('utf8'))
+    expect(enabledConfig).toContain('requires_openai_auth = false')
+    expect(enabledConfig).toContain('experimental_bearer_token = "sk-import-imagegen"')
+    expect(enabledConfig).toContain('x-openai-actor-authorization = "local-relay-imagegen-opt-in-not-an-openai-credential"')
+    expect(enabledConfig).toContain('direct_only_tool_namespaces = ["image_gen"]')
+
+    document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-open-user-key-1"]')!.click()
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-target-codex"]')!.click()
+    await flushPromises()
+
+    const reopenedToggle = document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-codex-native-imagegen-switch"]')!
+    expect(reopenedToggle.getAttribute('aria-checked')).toBe('true')
+    reopenedToggle.click()
+    await flushPromises()
+    expect(reopenedToggle.getAttribute('aria-checked')).toBe('false')
+
+    document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-confirm"]')!.click()
+    await flushPromises()
+
+    expect(buildImportUrl).toHaveBeenCalledTimes(2)
+    const disabledParams = new URL(buildImportUrl.mock.results[1].value).searchParams
+    const { config: disabledConfig } = JSON.parse(Buffer.from(disabledParams.get('config')!, 'base64url').toString('utf8'))
+    expect(disabledConfig).toContain('requires_openai_auth = true')
+    expect(disabledConfig).not.toContain('experimental_bearer_token')
+    expect(disabledConfig).not.toContain('x-openai-actor-authorization')
   })
 
   it('does not fall back to an unlisted model when no available models are returned', async () => {
