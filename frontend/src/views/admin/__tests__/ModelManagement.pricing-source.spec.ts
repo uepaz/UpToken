@@ -259,9 +259,19 @@ describe('ModelManagement pricing-source workflow', () => {
     })
   })
 
-  it('keeps configured Fast ratios on batch sync and stores the original online base', async () => {
+  it('keeps local thresholds and Fast ratios on batch sync and stores the original online base', async () => {
+    const officialPricing = {
+      tiers: [
+        { up_to: 272_000, input_price_per_1m: 1, output_price_per_1m: 2 },
+        { up_to: null, input_price_per_1m: 2, output_price_per_1m: 4 },
+      ],
+    }
+    apiMocks.getModelsDevList.mockResolvedValue([{ ...onlineModel, tieredPricing: officialPricing }])
     persistedModel.default_tiered_pricing = {
-      tiers: [{ up_to: null, input_price_per_1m: 3, output_price_per_1m: 6 }],
+      tiers: [
+        { up_to: 128_000, input_price_per_1m: 3, output_price_per_1m: 6 },
+        { up_to: null, input_price_per_1m: 6, output_price_per_1m: 12 },
+      ],
       processing_tiers: { fast: { price_multiplier: 5 } },
     }
     mountView()
@@ -273,9 +283,10 @@ describe('ModelManagement pricing-source workflow', () => {
     findButton('同步价格与来源 (1)').click()
     await settle()
     expect(persistedModel.default_tiered_pricing).toEqual({
-      ...pricing, processing_tiers: { fast: { price_multiplier: 5 } },
+      tiers: [{ ...officialPricing.tiers[0], up_to: 128_000 }, officialPricing.tiers[1]],
+      processing_tiers: { fast: { price_multiplier: 5 } },
     })
-    expect(persistedModel.config).toMatchObject({ pricing_multiplier: { base_pricing: pricing } })
+    expect(persistedModel.config).toMatchObject({ pricing_multiplier: { base_pricing: officialPricing } })
   })
 
   it('does not render the pricing source in the model list', async () => {

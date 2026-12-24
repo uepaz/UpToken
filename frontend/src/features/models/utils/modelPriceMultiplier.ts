@@ -6,7 +6,11 @@ import type {
   TieredPricingConfig,
 } from '@/api/endpoints/types'
 import type { ModelsDevModelItem } from '@/api/models-dev'
-import { cloneTieredPricingConfig, withCurrentFastMultipliers } from '../components/global-model-form-helpers'
+import {
+  clonePricingWithCurrentBounds,
+  cloneTieredPricingConfig,
+  withCurrentFastMultipliers,
+} from '../components/global-model-form-helpers'
 import {
   getModelsDevPricingSourceFromConfig,
   matchesPricingSource,
@@ -206,7 +210,7 @@ export function scaleTieredPricingByMultiplier(
   previousPricing?: TieredPricingConfig | null,
 ): TieredPricingConfig {
   const normalizedMultiplier = normalizeMultiplierPrecision(multiplier)
-  const cloned = cloneTieredPricingConfig(basePricing)
+  const cloned = clonePricingWithCurrentBounds(basePricing, currentPricing)
   const scaled: TieredPricingConfig = {
     ...cloned,
     tiers: scalePricingTiers(cloned.tiers, normalizedMultiplier),
@@ -221,16 +225,24 @@ export function scaleTieredPricingByMultiplier(
     scaled.processing_tiers = nextProcessingTiers
   }
 
+  return withLocalPricingOverrides(scaled, currentPricing, previousPricing ?? basePricing)
+}
+
+export function withLocalPricingOverrides(
+  pricing: TieredPricingConfig,
+  currentPricing?: TieredPricingConfig | null,
+  previousPricing?: TieredPricingConfig | null,
+): TieredPricingConfig {
+  const next = { ...pricing }
   // Preserve image pricing configured on the current model if the official token catalog omits it.
   if (currentPricing) {
     for (const field of IMAGE_PRICING_FIELDS) {
-      if (scaled[field] === undefined && currentPricing[field] !== undefined) {
-        scaled[field] = JSON.parse(JSON.stringify(currentPricing[field]))
+      if (next[field] === undefined && currentPricing[field] !== undefined) {
+        next[field] = JSON.parse(JSON.stringify(currentPricing[field]))
       }
     }
   }
-
-  return withCurrentFastMultipliers(scaled, currentPricing, previousPricing ?? basePricing)
+  return withCurrentFastMultipliers(next, currentPricing, previousPricing)
 }
 
 export function previousOfficialPricing(model: GlobalModelResponse): TieredPricingConfig | null {
@@ -254,8 +266,7 @@ function collectTierPricePairs(
   for (let index = 0; index < baseTiers.length; index += 1) {
     const baseTier = baseTiers[index]
     const currentTier = currentTiers[index]
-    if ((baseTier.up_to ?? null) !== (currentTier.up_to ?? null)) return null
-
+    // Context boundaries select a tier, but do not determine its price ratio.
     for (const field of TOKEN_PRICE_FIELDS) {
       const baseValue = baseTier[field]
       const currentValue = currentTier[field]
@@ -318,10 +329,16 @@ function collectAllPricePairs(
 export function inferUniformTieredPricingMultiplier(
   basePricing: TieredPricingConfig | null | undefined,
   currentPricing: TieredPricingConfig | null | undefined,
+  storedMultiplier?: number,
 ): number | null {
   if (!hasUsableTiers(basePricing) || !hasUsableTiers(currentPricing)) return null
   const pairs = collectAllPricePairs(basePricing, currentPricing)
   if (!pairs) return null
+
+  // Keep the full saved precision when rounding the per-token prices loses information.
+  if (storedMultiplier !== undefined && pairs.every(([base, actual]) => (
+    priceMatchesWithinTolerance(roundTierPrice(base * storedMultiplier), actual)
+  ))) return storedMultiplier
 
   let candidate: number | null = null
   for (const [baseValue, currentValue] of pairs) {
@@ -435,29 +452,9 @@ export function resolveOfficialPricingContext(
     ? buildMultiplierPricingSource(matchedOnlineModel, model.name)
     : effectiveSource
 
-  // Verify stored multiplier still reproduces the actual prices; otherwise infer truthfully.
-  if (
-    storedMultiplierConfig?.multiplier !== undefined
-    && hasUsableTiers(model.default_tiered_pricing)
-  ) {
-    const expected = scaleTieredPricingByMultiplier(
-      basePricing,
-      storedMultiplierConfig.multiplier,
-      model.default_tiered_pricing,
-    )
-    const pairs = collectAllPricePairs(expected, model.default_tiered_pricing)
-    if (pairs && pairs.every(([expectedVal, actualVal]) => priceMatchesWithinTolerance(expectedVal, actualVal))) {
-      return {
-        status: 'matched',
-        multiplier: storedMultiplierConfig.multiplier,
-        basePricing,
-        source: resolvedSource,
-        matchedOnlineModel,
-      }
-    }
-  }
-
-  const inferred = inferUniformTieredPricingMultiplier(basePricing, model.default_tiered_pricing)
+  const inferred = inferUniformTieredPricingMultiplier(
+    basePricing, model.default_tiered_pricing, storedMultiplierConfig?.multiplier,
+  )
   if (inferred !== null) {
     return {
       status: 'matched',
@@ -489,7 +486,7 @@ export function reconcilePricingMultiplierConfig(
   const stored = getPricingMultiplierConfig(config)
   if (!stored) return config
 
-  const inferred = inferUniformTieredPricingMultiplier(stored.base_pricing, currentPricing)
+  const inferred = inferUniformTieredPricingMultiplier(stored.base_pricing, currentPricing, stored.multiplier)
   return withPricingMultiplierConfig(config, {
     base_pricing: stored.base_pricing,
     ...(inferred !== null ? { multiplier: inferred } : {}),

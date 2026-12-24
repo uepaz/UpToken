@@ -117,6 +117,9 @@
               >
                 {{ t('models.multiplier.currentBinding', { target: currentBindingLabel }) }}
               </div>
+              <div class="text-[11px] text-muted-foreground">
+                {{ t('models.multiplier.bindHint') }}
+              </div>
             </div>
 
             <div class="relative">
@@ -538,10 +541,6 @@ function focusBindSearchInput() {
 
 function selectOfficialCandidate(candidate: ModelsDevModelItem) {
   bindPopoverOpen.value = false
-  if (isCurrentCandidate(candidate) && resolved.value.basePricing) {
-    startEditing()
-    return
-  }
   pendingFocusEditAfterBind.value = true
   emit('bind-official', {
     model: props.model,

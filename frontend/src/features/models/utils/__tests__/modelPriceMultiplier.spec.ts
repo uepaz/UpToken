@@ -151,6 +151,42 @@ describe('modelPriceMultiplier utilities', () => {
     expect(inferUniformTieredPricingMultiplier(base, scaled)).toBe(0.5)
   })
 
+  it('keeps the bound multiplier when only a context boundary changes', () => {
+    const pricing = scaleTieredPricingByMultiplier(officialOpusPricing, 0.72)
+    pricing.tiers[0].up_to = 128_000
+    const config = reconcilePricingMultiplierConfig({
+      pricing_multiplier: { multiplier: 0.72, base_pricing: officialOpusPricing },
+    }, pricing)
+    expect(config?.pricing_multiplier).toMatchObject({ multiplier: 0.72 })
+    expect(resolveOfficialPricingContext(makeModel({
+      config, default_tiered_pricing: pricing,
+    }), onlineCatalog).multiplier).toBe(0.72)
+    expect(inferUniformTieredPricingMultiplier(officialOpusPricing, pricing)).toBe(0.72)
+
+    const scaled = scaleTieredPricingByMultiplier(officialOpusPricing, 0.5, pricing)
+    expect(scaled.tiers[0]).toMatchObject({ up_to: 128_000, input_price_per_1m: 5 })
+    expect(scaled.tiers[1]).toMatchObject({ up_to: null, input_price_per_1m: 10 })
+    expect(officialOpusPricing.tiers[0].up_to).toBe(200_000)
+    expect(inferUniformTieredPricingMultiplier(officialOpusPricing, { tiers: [scaled.tiers[1]] })).toBeNull()
+  })
+
+  it('retains the full saved ratio and independent processing tier limits', () => {
+    const base = {
+      tiers: officialOpusPricing.tiers,
+      processing_tiers: { batch: { tiers: officialOpusPricing.tiers } },
+    }
+    const pricing = scaleTieredPricingByMultiplier(base, 0.720001)
+    pricing.tiers[0].up_to = 128_000
+    pricing.processing_tiers!.batch.tiers![0].up_to = 64_000
+    const config = reconcilePricingMultiplierConfig({
+      pricing_multiplier: { multiplier: 0.720001, base_pricing: base },
+    }, pricing)
+    expect(config?.pricing_multiplier).toMatchObject({ multiplier: 0.720001 })
+    const scaled = scaleTieredPricingByMultiplier(base, 0.8, pricing)
+    expect(scaled.processing_tiers?.batch.tiers?.[0]).toMatchObject({ up_to: 64_000, input_price_per_1m: 8 })
+    expect(inferUniformTieredPricingMultiplier(base, scaled)).toBe(0.8)
+  })
+
   it('infers a uniform multiplier and rejects non-uniform custom pricing', () => {
     const uniform = scaleTieredPricingByMultiplier(officialOpusPricing, 0.72)
     expect(inferUniformTieredPricingMultiplier(officialOpusPricing, uniform)).toBe(0.72)
