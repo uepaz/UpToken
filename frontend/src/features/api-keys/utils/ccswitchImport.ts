@@ -1,5 +1,8 @@
 export type CcSwitchTargetApp = 'claude' | 'codex' | 'gemini' | 'opencode' | 'openclaw' | 'hermes'
 
+export const CODEX_NATIVE_IMAGE_GEN_ACTOR_HEADER = 'x-openai-actor-authorization'
+export const CODEX_NATIVE_IMAGE_GEN_ACTOR_MARKER = 'local-relay-imagegen-opt-in-not-an-openai-credential'
+
 export interface CcSwitchTargetOption {
   value: CcSwitchTargetApp
   label: string
@@ -17,6 +20,7 @@ export interface BuildCcSwitchProviderImportUrlInput {
   /** The displayed import name comes from siteName. */
   providerName?: string
   enabled?: boolean
+  codexNativeImageGen?: boolean
 }
 
 export interface CcSwitchModelIds {
@@ -35,7 +39,7 @@ interface NormalizedCcSwitchModelIds {
 
 export const CC_SWITCH_TARGET_OPTIONS: CcSwitchTargetOption[] = [
   { value: 'claude', label: 'Claude Code', icon: 'claude' },
-  { value: 'codex', label: 'Codex CLI', icon: 'openai' },
+  { value: 'codex', label: 'Codex', icon: 'openai' },
   { value: 'gemini', label: 'Gemini CLI', icon: 'gemini' },
   { value: 'opencode', label: 'OpenCode', icon: 'opencode' },
   { value: 'openclaw', label: 'OpenClaw', icon: 'openclaw' },
@@ -120,8 +124,14 @@ export function defaultCcSwitchProviderName(
   return siteName?.trim() || 'UpToken'
 }
 
-function buildCodexToml(baseUrl: string, modelId: string, providerName: string): string {
-  return [
+function buildCodexToml(
+  baseUrl: string,
+  modelId: string,
+  providerName: string,
+  apiKey: string,
+  codexNativeImageGen = false,
+): string {
+  const lines = [
     'model_provider = "uptoken"',
     `model = ${quoteTomlString(modelId)}`,
     'model_reasoning_effort = "high"',
@@ -132,9 +142,26 @@ function buildCodexToml(baseUrl: string, modelId: string, providerName: string):
     `base_url = ${quoteTomlString(aetherV1BaseUrl(baseUrl))}`,
     `model_catalog_url = ${quoteTomlString(`${normalizedBaseUrl(baseUrl)}/codex/models`)}`,
     'wire_api = "responses"',
-    'requires_openai_auth = true',
-    '',
-  ].join('\n')
+    `requires_openai_auth = ${codexNativeImageGen ? 'false' : 'true'}`,
+  ]
+
+  if (codexNativeImageGen) {
+    lines.push(
+      `experimental_bearer_token = ${quoteTomlString(apiKey)}`,
+      '',
+      '[model_providers.uptoken.http_headers]',
+      `${CODEX_NATIVE_IMAGE_GEN_ACTOR_HEADER} = ${quoteTomlString(CODEX_NATIVE_IMAGE_GEN_ACTOR_MARKER)}`,
+      '',
+      '[features]',
+      'image_generation = true',
+      '',
+      '[features.code_mode]',
+      'direct_only_tool_namespaces = ["image_gen"]',
+    )
+  }
+
+  lines.push('')
+  return lines.join('\n')
 }
 
 function normalizeCcSwitchModelIds(input: BuildCcSwitchProviderImportUrlInput): NormalizedCcSwitchModelIds {
@@ -175,7 +202,13 @@ function buildCcSwitchConfig(
         auth: {
           OPENAI_API_KEY: input.apiKey,
         },
-        config: buildCodexToml(baseUrl, modelIds.default, providerName),
+        config: buildCodexToml(
+          baseUrl,
+          modelIds.default,
+          providerName,
+          input.apiKey,
+          input.codexNativeImageGen === true,
+        ),
       }
     case 'gemini':
       return {

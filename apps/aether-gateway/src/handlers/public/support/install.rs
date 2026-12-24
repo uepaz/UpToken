@@ -23,6 +23,13 @@ const TUNNEL_INSTALL_UNIX_SCRIPT_URL: &str =
     "https://raw.githubusercontent.com/uepaz/UpToken/refs/heads/main/apps/aether-tunnel/install.sh";
 const TUNNEL_INSTALL_POWERSHELL_SCRIPT_URL: &str =
     "https://raw.githubusercontent.com/uepaz/UpToken/main/apps/aether-tunnel/install.ps1";
+const CODEX_NATIVE_IMAGE_GEN_ACTOR_HEADER: &str = "x-openai-actor-authorization";
+const CODEX_NATIVE_IMAGE_GEN_ACTOR_MARKER: &str =
+    "local-relay-imagegen-opt-in-not-an-openai-credential";
+
+// Tokenize quoted strings and comments before looking for TOML structural delimiters.
+// Both installer runtimes use the same pattern, including for multiline values.
+const TOML_TOKENS: &str = r####"(?s:"""(?:\\.|[^"\\]|"(?!""))*"{3,5}|'{3}(?:[^']|'(?!''))*'{3,5}|"(?:\\.|[^"\\])*"|'[^']*')|#[^\r\n]*|["'\[\]{},=.\n]"####;
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +52,8 @@ pub(crate) enum InstallTargetSystem {
 pub(crate) struct CreateApiKeyInstallSessionRequest {
     pub(crate) target_cli: InstallTargetCli,
     pub(crate) target_system: InstallTargetSystem,
+    #[serde(default)]
+    pub(crate) codex_native_image_gen: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -57,6 +66,8 @@ struct StoredInstallSession {
     base_url: String,
     target_cli: InstallTargetCli,
     target_system: InstallTargetSystem,
+    #[serde(default)]
+    codex_native_image_gen: bool,
     expires_at_unix_secs: u64,
 }
 
@@ -472,7 +483,7 @@ irm {script_url} | iex
 fn cli_label(target_cli: InstallTargetCli) -> &'static str {
     match target_cli {
         InstallTargetCli::ClaudeCode => "Claude Code",
-        InstallTargetCli::CodexCli => "Codex CLI",
+        InstallTargetCli::CodexCli => "Codex",
         InstallTargetCli::GeminiCli => "Gemini CLI",
     }
 }
@@ -514,6 +525,11 @@ fn build_unix_script(session: &StoredInstallSession, api_key: &str, site_name: &
         InstallTargetSystem::Windows => "windows",
         InstallTargetSystem::Auto => "auto",
     };
+    let codex_native_image_gen = if session.codex_native_image_gen {
+        "1"
+    } else {
+        "0"
+    };
 
     format!(
         r###"#!/bin/sh
@@ -524,6 +540,7 @@ AETHER_BASE_URL={base_url}
 AETHER_API_KEY={api_key}
 AETHER_SITE_NAME={site_name}
 CODEX_PROVIDER_NAME={codex_provider_name}
+CODEX_NATIVE_IMAGE_GEN={codex_native_image_gen}
 CLI_LABEL={label}
 CLI_BIN={binary}
 NPM_PACKAGE={npm_package}
@@ -577,61 +594,8 @@ PY
     ;;
   codex_cli)
     mkdir -p "$HOME/.codex"
-    python3 - "$HOME/.codex/config.toml" "$AETHER_BASE_URL" "$AETHER_API_KEY" "$AETHER_SITE_NAME" "$CODEX_PROVIDER_NAME" <<'PY'
-import pathlib, re, sys
-
-path = pathlib.Path(sys.argv[1])
-base_url = sys.argv[2].rstrip('/') + '/v1'
-api_key = sys.argv[3]
-site_name, provider_name = sys.argv[4:6]
-text = path.read_text(encoding='utf-8') if path.exists() else ''
-lines = text.splitlines()
-
-def quote_toml(value: str) -> str:
-    return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
-
-result = []
-in_aether = False
-top_model_provider_set = False
-seen_section = False
-for line in lines:
-    stripped = line.strip()
-    if re.match(r'^\[.*\]$', stripped):
-        seen_section = True
-        in_aether = stripped == '[model_providers.aether]'
-        if in_aether:
-            if result and result[-1].startswith('# Managed by '):
-                result.pop()
-            continue
-    if in_aether:
-        continue
-    if not seen_section and re.match(r'^model_provider\s*=', stripped):
-        if not top_model_provider_set:
-            result.append('model_provider = "aether"')
-            top_model_provider_set = True
-        continue
-    result.append(line)
-
-if not top_model_provider_set:
-    insert_at = next((idx for idx, line in enumerate(result) if line.strip().startswith('[')), len(result))
-    while insert_at > 0 and result[insert_at - 1].strip() == '':
-        insert_at -= 1
-    result[insert_at:insert_at] = ['model_provider = "aether"', '']
-
-while result and result[-1].strip() == '':
-    result.pop()
-if result:
-    result.append('')
-result.extend([
-    '# Managed by ' + site_name,
-    '[model_providers.aether]',
-    'name = ' + provider_name,
-    f'base_url = {{quote_toml(base_url)}}',
-    'wire_api = "responses"',
-    'requires_openai_auth = false',
-    f'experimental_bearer_token = {{quote_toml(api_key)}}',
-])
-path.write_text('\n'.join(result) + '\n', encoding='utf-8')
+    python3 - "$HOME/.codex/config.toml" "$AETHER_BASE_URL" "$AETHER_API_KEY" "$AETHER_SITE_NAME" "$CODEX_PROVIDER_NAME" "$CODEX_NATIVE_IMAGE_GEN" '{actor_header}' '{actor_marker}' {toml_tokens} <<'PY'
+{codex_config}
 PY
     chmod 600 "$HOME/.codex/config.toml" 2>/dev/null || true
     ;;
@@ -662,6 +626,11 @@ say "$CLI_LABEL 已配置到 ${{AETHER_SITE_NAME}}。执行 $CLI_BIN --version �
         api_key = shell_single_quote(api_key),
         site_name = shell_single_quote(&site_name.replace(char::is_control, " ")),
         codex_provider_name = shell_single_quote(&quote_codex_provider_name(site_name)),
+        codex_native_image_gen = shell_single_quote(codex_native_image_gen),
+        actor_header = CODEX_NATIVE_IMAGE_GEN_ACTOR_HEADER,
+        actor_marker = CODEX_NATIVE_IMAGE_GEN_ACTOR_MARKER,
+        toml_tokens = shell_single_quote(TOML_TOKENS),
+        codex_config = include_str!("install/codex_config.py").replace("\r\n", "\n"),
         label = shell_single_quote(cli_label(session.target_cli)),
         binary = shell_single_quote(cli_binary(session.target_cli)),
         npm_package = shell_single_quote(npm_package(session.target_cli)),
@@ -678,6 +647,11 @@ fn build_powershell_script(
         InstallTargetCli::CodexCli => "codex_cli",
         InstallTargetCli::GeminiCli => "gemini_cli",
     };
+    let codex_native_image_gen = if session.codex_native_image_gen {
+        "$true"
+    } else {
+        "$false"
+    };
     format!(
         r###"$ErrorActionPreference = 'Stop'
 $TargetCli = {target_cli}
@@ -686,6 +660,7 @@ $AetherBaseUrl = {base_url}
 $AetherApiKey = {api_key}
 $SiteName = {site_name}
 $CodexProviderName = {codex_provider_name}
+$CodexNativeImageGen = {codex_native_image_gen}
 $CliLabel = {label}
 $CliBin = {binary}
 $NpmPackage = {npm_package}
@@ -718,55 +693,10 @@ if ($TargetCli -eq 'claude_code') {{
 }} elseif ($TargetCli -eq 'codex_cli') {{
   $Dir = Join-Path $HomeDir '.codex'; New-Item -ItemType Directory -Force -Path $Dir | Out-Null
   $Path = Join-Path $Dir 'config.toml'
-  $Text = if (Test-Path $Path) {{ Get-Content $Path -Raw }} else {{ '' }}
-  $Lines = if ($Text.Length -gt 0) {{ $Text -split "`r?`n" }} else {{ @() }}
-  $Result = New-Object System.Collections.Generic.List[string]
-  $InAether = $false
-  $TopModelProviderSet = $false
-  $SeenSection = $false
-  foreach ($Line in $Lines) {{
-    $Stripped = $Line.Trim()
-    if ($Stripped -match '^\[.*\]$') {{
-      $SeenSection = $true
-      $InAether = $Stripped -eq '[model_providers.aether]'
-      if ($InAether) {{
-        if ($Result.Count -gt 0 -and $Result[$Result.Count - 1].StartsWith('# Managed by ')) {{
-          $Result.RemoveAt($Result.Count - 1)
-        }}
-        continue
-      }}
-    }}
-    if ($InAether) {{ continue }}
-    if (-not $SeenSection -and $Stripped -match '^model_provider\s*=') {{
-      if (-not $TopModelProviderSet) {{
-        $Result.Add('model_provider = "aether"')
-        $TopModelProviderSet = $true
-      }}
-      continue
-    }}
-    $Result.Add($Line)
-  }}
-  if (-not $TopModelProviderSet) {{
-    $InsertAt = $Result.Count
-    for ($Index = 0; $Index -lt $Result.Count; $Index++) {{
-      if ($Result[$Index].Trim().StartsWith('[')) {{ $InsertAt = $Index; break }}
-    }}
-    while ($InsertAt -gt 0 -and $Result[$InsertAt - 1].Trim() -eq '') {{ $InsertAt-- }}
-    $Result.Insert($InsertAt, '')
-    $Result.Insert($InsertAt, 'model_provider = "aether"')
-  }}
-  while ($Result.Count -gt 0 -and $Result[$Result.Count - 1].Trim() -eq '') {{ $Result.RemoveAt($Result.Count - 1) }}
-  if ($Result.Count -gt 0) {{ $Result.Add('') }}
-  $EscapedBaseUrl = ($AetherBaseUrl.TrimEnd('/') + '/v1').Replace('\', '\\').Replace('"', '\"')
-  $EscapedApiKey = $AetherApiKey.Replace('\', '\\').Replace('"', '\"')
-  $Result.Add("# Managed by $SiteName")
-  $Result.Add('[model_providers.aether]')
-  $Result.Add("name = $CodexProviderName")
-  $Result.Add("base_url = `"$EscapedBaseUrl`"")
-  $Result.Add('wire_api = "responses"')
-  $Result.Add('requires_openai_auth = false')
-  $Result.Add("experimental_bearer_token = `"$EscapedApiKey`"")
-  Set-Content -Path $Path -Value (($Result -join "`n") + "`n") -Encoding UTF8
+  $ActorHeader = '{actor_header}'
+  $ActorMarker = '{actor_marker}'
+  $TomlTokens = [regex]{toml_tokens}
+{codex_config}
 }} elseif ($TargetCli -eq 'gemini_cli') {{
   $Dir = Join-Path $HomeDir '.gemini'; New-Item -ItemType Directory -Force -Path $Dir | Out-Null
   Set-Content (Join-Path $Dir '.env') -Value "GEMINI_API_KEY=$AetherApiKey`nGOOGLE_API_KEY=$AetherApiKey`nGOOGLE_GEMINI_BASE_URL=$AetherBaseUrl`nAETHER_BASE_URL=$AetherBaseUrl`n" -Encoding UTF8
@@ -789,6 +719,11 @@ Say "$CliLabel 已配置到 ${{SiteName}}。执行 $CliBin --version 验证安�
         api_key = powershell_single_quote(api_key),
         site_name = powershell_single_quote(&site_name.replace(char::is_control, " ")),
         codex_provider_name = powershell_single_quote(&quote_codex_provider_name(site_name)),
+        codex_native_image_gen = codex_native_image_gen,
+        actor_header = CODEX_NATIVE_IMAGE_GEN_ACTOR_HEADER,
+        actor_marker = CODEX_NATIVE_IMAGE_GEN_ACTOR_MARKER,
+        toml_tokens = powershell_single_quote(TOML_TOKENS),
+        codex_config = include_str!("install/codex_config.ps1").replace("\r\n", "\n"),
         label = powershell_single_quote(cli_label(session.target_cli)),
         binary = powershell_single_quote(cli_binary(session.target_cli)),
         npm_package = powershell_single_quote(npm_package(session.target_cli)),
@@ -920,6 +855,8 @@ pub(crate) async fn build_api_key_install_session_response(
 
     let code = generate_install_code();
     let expires_at_unix_secs = now_unix_secs.saturating_add(INSTALL_SESSION_TTL_SECS);
+    let codex_native_image_gen =
+        matches!(payload.target_cli, InstallTargetCli::CodexCli) && payload.codex_native_image_gen;
     let session = StoredInstallSession {
         install_code: code.clone(),
         api_key_id: record.api_key_id.clone(),
@@ -929,6 +866,7 @@ pub(crate) async fn build_api_key_install_session_response(
         base_url: base_url_from_request(headers, request_context, remote_addr),
         target_cli: payload.target_cli,
         target_system: payload.target_system,
+        codex_native_image_gen,
         expires_at_unix_secs,
     };
     let serialized = match serde_json::to_string(&session) {
@@ -975,6 +913,7 @@ pub(crate) async fn build_api_key_install_session_response(
             "target_cli_label": cli_label(session.target_cli),
             "target_system": session.target_system,
             "target_system_label": system_label(session.target_system),
+            "codex_native_image_gen": session.codex_native_image_gen,
             "unix_command": format!("curl -fsSL {unix_url} | sh"),
             "powershell_command": format!("irm {powershell_url} | iex"),
         }))
@@ -1386,6 +1325,7 @@ mod tests {
             base_url: "http://localhost:8084".to_string(),
             target_cli,
             target_system: InstallTargetSystem::Linux,
+            codex_native_image_gen: false,
             expires_at_unix_secs: u64::MAX,
         }
     }
@@ -1711,8 +1651,8 @@ mod tests {
         assert!(script.contains("AETHER_SITE_NAME='UpToken \"团队\"'"));
         assert!(script.contains(provider_name));
         assert!(script.contains("'name = ' + provider_name"));
-        assert!(script.contains("path.read_text(encoding='utf-8') if path.exists() else ''"));
-        assert!(script.contains("stripped == '[model_providers.aether]'"));
+        assert!(script.contains("path.read_bytes() if path.exists() else None"));
+        assert!(script.contains("[model_providers.aether]"));
         assert!(script.contains("model_provider = \"aether\""));
         assert!(script.contains("wire_api = \"responses\""));
         assert!(script.contains("requires_openai_auth = false"));
@@ -1734,13 +1674,146 @@ mod tests {
         assert!(script.contains("$SiteName = 'UpToken O''Reilly’’s'"));
         assert!(script.contains(provider_name));
         assert!(script.contains(r#"$Result.Add("name = $CodexProviderName")"#));
-        assert!(script.contains("Get-Content $Path -Raw"));
-        assert!(script.contains("$Stripped -eq '[model_providers.aether]'"));
+        assert!(script.contains("[IO.File]::ReadAllText($Path)"));
+        assert!(script.contains("[model_providers.aether]"));
         assert!(script.contains("model_provider = \"aether\""));
         assert!(script.contains("wire_api = \"responses\""));
         assert!(script.contains("requires_openai_auth = false"));
         assert!(script.contains("experimental_bearer_token ="));
         assert!(!script.contains("wire_api = \"chat\""));
         assert!(!script.contains("auth.json"));
+    }
+
+    #[test]
+    fn codex_unix_script_enables_native_image_gen_registration_when_requested() {
+        let mut session = test_session(InstallTargetCli::CodexCli);
+        session.codex_native_image_gen = true;
+        let script = build_unix_script(&session, "sk-test", "UpToken");
+
+        assert!(script.contains("CODEX_NATIVE_IMAGE_GEN='1'"));
+        assert!(script.contains(".http_headers"));
+        assert!(script.contains("x-openai-actor-authorization"));
+        assert!(script.contains("local-relay-imagegen-opt-in-not-an-openai-credential"));
+        assert!(script.contains("[features]"));
+        assert!(script.contains("image_generation = true"));
+        assert!(script.contains("[features.code_mode]"));
+        assert!(script.contains("direct_only_tool_namespaces"));
+        assert!(script.contains("config.toml.bak."));
+    }
+
+    #[test]
+    fn codex_powershell_script_enables_native_image_gen_registration_when_requested() {
+        let mut session = test_session(InstallTargetCli::CodexCli);
+        session.target_system = InstallTargetSystem::Windows;
+        session.codex_native_image_gen = true;
+        let script = build_powershell_script(&session, "sk-test", "UpToken");
+
+        assert!(script.contains("$CodexNativeImageGen = $true"));
+        assert!(script.contains(".http_headers"));
+        assert!(script.contains("x-openai-actor-authorization"));
+        assert!(script.contains("local-relay-imagegen-opt-in-not-an-openai-credential"));
+        assert!(script.contains("[features]"));
+        assert!(script.contains("image_generation = true"));
+        assert!(script.contains("[features.code_mode]"));
+        assert!(script.contains("direct_only_tool_namespaces"));
+        assert!(script.contains("config.toml.bak."));
+    }
+
+    #[test]
+    fn codex_installer_merges_existing_tables_and_preserves_headers_on_reinstall() {
+        use std::{fs, process::Command};
+
+        let mut session = test_session(InstallTargetCli::CodexCli);
+        session.codex_native_image_gen = true;
+        session.target_system = InstallTargetSystem::Auto;
+        let home = std::env::temp_dir().join(format!("aether-install-{}", uuid::Uuid::new_v4()));
+        let dir = home.join(".codex");
+        fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.toml");
+
+        // Exercise the generated installer with a stub CLI and an isolated home.
+        #[cfg(windows)]
+        let mut command = {
+            let script = build_powershell_script(&session, "sk-test", "UpToken");
+            let (setup, body) = script
+                .split_once("$HomeDir = [Environment]::GetFolderPath('UserProfile')")
+                .unwrap();
+            let file = home.join("install.ps1");
+            fs::write(
+                &file,
+                format!("\u{feff}function codex {{}}\n{setup}$HomeDir = $PSScriptRoot{body}"),
+            )
+            .unwrap();
+            let mut command = Command::new("powershell.exe");
+            command
+                .args(["-NoProfile", "-NonInteractive", "-File"])
+                .arg(file);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let script = build_unix_script(&session, "sk-test", "UpToken");
+            let mut command = Command::new("sh");
+            command
+                .env("HOME", &home)
+                .arg("-c")
+                .arg(format!("codex() {{ :; }}\n{script}"));
+            command
+        };
+        for features in [
+            "features = { image_generation = false, code_mode = { enabled = false } }",
+            "[features]\ncode_mode.enabled = false",
+            "[features.code_mode]\nenabled = false\ndirect_only_tool_namespaces = [\n  'alpha', # ] \"ignored\"\n]",
+        ] {
+            let headers = "{ 'x-route' = 'alpha,=b', 'X-OpenAI-Actor-Authorization' = 'existing' }";
+            let provider = if features.starts_with("features =") {
+                format!("model_providers = {{ aether = {{ http_headers = {headers} }} }}")
+            } else {
+                format!("[model_providers.aether]\nhttp_headers = {headers}")
+            };
+            let input = format!("{features}\n{provider}\n[[skills.config]]\npath = 'demo'\n");
+            fs::write(&config, &input).unwrap();
+            for _ in 0..2 {
+                let output = command.output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let updated = fs::read_to_string(&config).unwrap();
+                assert_eq!(updated.matches("[features]").count(), 1);
+                assert_eq!(updated.matches("[features.code_mode]").count(), 1);
+                assert!(!updated.contains("features = {"));
+                assert!(!updated.contains("code_mode.enabled"));
+                assert!(updated.contains("[features.code_mode]\nenabled = false\n"));
+                assert!(updated.contains("image_generation = true"));
+                assert_eq!(updated.matches("\"image_gen\"").count(), 1);
+                if features.contains("alpha") {
+                    assert!(updated.contains("['alpha', \"image_gen\"]"));
+                }
+                assert!(updated.contains("[[skills.config]]\npath = 'demo'"));
+                assert!(updated.contains("'x-route' = 'alpha,=b'"));
+                assert!(updated.contains("'X-OpenAI-Actor-Authorization' = 'existing'"));
+            }
+            assert!(fs::read_dir(&dir).unwrap().flatten().any(|entry| {
+                entry.file_name().to_string_lossy().starts_with("config.toml.bak.")
+                    && fs::read_to_string(entry.path()).unwrap() == input
+            }));
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn install_session_request_defaults_codex_native_image_gen_to_false() {
+        let parsed: CreateApiKeyInstallSessionRequest =
+            serde_json::from_str(r#"{"target_cli":"codex_cli","target_system":"windows"}"#)
+                .expect("legacy payload should deserialize");
+        assert!(!parsed.codex_native_image_gen);
+
+        let enabled: CreateApiKeyInstallSessionRequest = serde_json::from_str(
+            r#"{"target_cli":"codex_cli","target_system":"windows","codex_native_image_gen":true}"#,
+        )
+        .expect("payload with codex_native_image_gen should deserialize");
+        assert!(enabled.codex_native_image_gen);
     }
 }

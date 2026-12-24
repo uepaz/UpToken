@@ -700,155 +700,13 @@
     </Dialog>
 
     <!-- 导入 CC Switch 对话框 -->
-    <Dialog
-      v-model="showCcSwitchDialog"
-      size="lg"
-    >
-      <template #header>
-        <div class="border-b border-border px-6 py-4">
-          <div class="flex items-center gap-3">
-            <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 flex-shrink-0">
-              <Download class="h-5 w-5 text-primary" />
-            </div>
-            <div class="flex-1 min-w-0">
-              <h3 class="text-lg font-semibold text-foreground leading-tight">
-                {{ t('ui.importIntoCcSwitch') }}
-              </h3>
-              <p class="text-xs text-muted-foreground truncate">
-                {{ t('ui.currentKey') }}{{ selectedCcSwitchApiKey?.name || t('ui.notSelected') }}
-              </p>
-            </div>
-          </div>
-        </div>
-      </template>
-
-      <div class="space-y-5">
-        <div class="rounded-lg border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground">
-          {{ t('ui.selectAClientAndModelIdImportOpensCcSwitch') }}
-        </div>
-
-        <div class="space-y-2">
-          <Label class="text-sm font-semibold">{{ t('ui.targetClient') }}</Label>
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            <Button
-              v-for="option in ccSwitchTargetOptions"
-              :key="option.value"
-              :data-testid="`ccswitch-target-${option.value}`"
-              :variant="ccSwitchTargetApp === option.value ? 'default' : 'outline'"
-              class="justify-start h-auto py-3"
-              @click="selectCcSwitchTarget(option.value)"
-            >
-              {{ option.label }}
-            </Button>
-          </div>
-        </div>
-
-        <div class="space-y-2">
-          <Label
-            for="ccswitch-provider-name"
-            class="text-sm font-semibold"
-          >{{ t('ui.siteName') }}</Label>
-          <Input
-            id="ccswitch-provider-name"
-            :model-value="ccSwitchProviderName"
-            class="h-11 border-border/60"
-            autocomplete="off"
-            data-testid="ccswitch-provider-name"
-            @update:model-value="updateCcSwitchProviderName"
-          />
-        </div>
-
-        <div class="space-y-3">
-          <Label class="text-sm font-semibold">
-            {{ ccSwitchTargetApp === 'claude' ? t('ui.modelSelection') : t('ui.modelId') }}
-          </Label>
-
-          <div class="space-y-3">
-            <div
-              v-for="field in ccSwitchModelFields"
-              :key="field.key"
-              class="space-y-1.5"
-            >
-              <Label
-                :for="`ccswitch-model-${field.key}`"
-                class="text-xs font-medium text-muted-foreground"
-              >
-                {{ field.label }}
-              </Label>
-              <Select
-                v-model="ccSwitchModelIds[field.key]"
-                :disabled="!ccSwitchHasModelOptions"
-              >
-                <SelectTrigger
-                  :id="`ccswitch-model-${field.key}`"
-                  :data-testid="`ccswitch-model-select-${field.key}`"
-                  class="h-11 rounded-2xl border-border/60 bg-card/80 font-mono text-xs"
-                >
-                  <SelectValue :placeholder="t('ui.selectModelId')" />
-                </SelectTrigger>
-                <SelectContent
-                  class="max-w-[min(26rem,calc(100vw-4rem))] max-h-[22rem]"
-                  :search-placeholder="t('ui.searchModelIds')"
-                  :search-threshold="4"
-                >
-                  <SelectItem
-                    v-for="model in ccSwitchModelOptions"
-                    :key="model"
-                    :value="model"
-                    :text-value="model"
-                    class="font-mono"
-                  >
-                    {{ model }}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <p
-            v-if="ccSwitchSiteName"
-            class="text-xs text-muted-foreground"
-          >
-            {{ ccSwitchModelHelpText }}
-          </p>
-          <p
-            v-if="!ccSwitchPreparing && !ccSwitchHasModelOptions"
-            class="text-xs text-destructive"
-          >
-            {{ t('ui.noModelsAvailableAskAnAdministratorToConfigureModelsBefore') }}
-          </p>
-        </div>
-
-        <div
-          v-if="ccSwitchPreparing"
-          class="text-xs text-muted-foreground"
-        >
-          {{ t('ui.loadingImportSettings') }}
-        </div>
-      </div>
-
-      <template #footer>
-        <Button
-          variant="outline"
-          class="h-10 px-5"
-          @click="showCcSwitchDialog = false"
-        >
-          {{ t('ui.close') }}
-        </Button>
-        <Button
-          data-testid="ccswitch-confirm"
-          class="h-10 px-5 shadow-lg shadow-primary/20"
-          :disabled="ccSwitchConfirmDisabled"
-          @click="confirmCcSwitchImport"
-        >
-          <Loader2
-            v-if="ccSwitchLoading"
-            class="animate-spin h-4 w-4 mr-2"
-          />
-          {{ ccSwitchLoading ? t('ui.preparing') : t('ui.importIntoCcSwitch') }}
-        </Button>
-      </template>
-    </Dialog>
+    <CcSwitchImportDialog
+      :open="showCcSwitchDialog"
+      :api-key="selectedCcSwitchApiKey"
+      :plain-api-key="ccSwitchPlainApiKey"
+      :get-full-api-key="meApi.getFullApiKey"
+      @update:open="closeCcSwitchImportDialog"
+    />
 
     <!-- 一键安装并配置 CLI 对话框 -->
     <ApiKeyInstallDialog
@@ -875,7 +733,7 @@
 import { useI18n } from '@/i18n'
 const { t } = useI18n()
 
-import { ref, onMounted, computed, watch, reactive } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { meApi, type ApiKey, type UserRoutingGroup } from '@/api/me'
 import Card from '@/components/ui/card.vue'
 import Button from '@/components/ui/button.vue'
@@ -914,27 +772,13 @@ import {
   mergeChatPiiRedactionFeatureSettings,
   readChatPiiRedactionFeatureSettings,
 } from '@/utils/featureSettings'
-import {
-  CC_SWITCH_TARGET_OPTIONS,
-  buildCcSwitchProviderImportUrl,
-  defaultCcSwitchProviderName,
-  type CcSwitchModelIds,
-  type CcSwitchTargetApp,
-} from '@/features/api-keys/utils/ccswitchImport'
 import { useClipboard } from '@/composables/useClipboard'
 import { useClientPagination } from '@/composables/useClientPagination'
 import ApiKeyInstallDialog from '@/features/api-keys/components/ApiKeyInstallDialog.vue'
+import CcSwitchImportDialog from '@/features/api-keys/components/CcSwitchImportDialog.vue'
 
 const { success, error: showError } = useToast()
 const { copyToClipboard } = useClipboard()
-
-const ccSwitchTargetOptions = CC_SWITCH_TARGET_OPTIONS
-type CcSwitchModelFieldKey = keyof Required<CcSwitchModelIds>
-
-interface CcSwitchModelField {
-  key: CcSwitchModelFieldKey
-  label: string
-}
 
 const apiKeys = ref<ApiKey[]>([])
 const loading = ref(false)
@@ -982,63 +826,13 @@ const selectedInstallApiKey = ref<ApiKey | null>(null)
 const pendingFirstInstallApiKey = ref<ApiKey | null>(null)
 const selectedCcSwitchApiKey = ref<ApiKey | null>(null)
 const ccSwitchPlainApiKey = ref('')
-const ccSwitchTargetApp = ref<CcSwitchTargetApp>('claude')
-const ccSwitchProviderName = ref('')
-const ccSwitchProviderNameDirty = ref(false)
-const ccSwitchSiteName = ref('')
-const ccSwitchModelIds = reactive<Record<CcSwitchModelFieldKey, string>>({
-  default: '',
-  haiku: '',
-  sonnet: '',
-  opus: '',
-})
-const ccSwitchBaseUrl = ref('')
-const ccSwitchAvailableModels = ref<string[]>([])
-const ccSwitchPreparing = ref(false)
-const ccSwitchLoading = ref(false)
-
-const ccSwitchModelOptions = computed(() => ccSwitchAvailableModels.value)
-const ccSwitchHasModelOptions = computed(() => ccSwitchModelOptions.value.length > 0)
-const ccSwitchConfirmDisabled = computed(() =>
-  ccSwitchLoading.value || ccSwitchPreparing.value || !ccSwitchHasModelOptions.value,
-)
-const ccSwitchModelFields = computed<CcSwitchModelField[]>(() => {
-  if (ccSwitchTargetApp.value === 'claude') {
-    return [
-      {
-        key: 'haiku',
-        get label() { return t('ui.haikuModelId') },
-      },
-      {
-        key: 'sonnet',
-        get label() { return t('ui.sonnetModelId') },
-      },
-      {
-        key: 'opus',
-        get label() { return t('ui.opusModelId') },
-      },
-    ]
-  }
-
-  return [
-    {
-      key: 'default',
-      get label() { return t('ui.defaultModelId') },
-    },
-  ]
-})
-const ccSwitchModelHelpText = computed(() =>
-  ccSwitchTargetApp.value === 'claude'
-    ? 'Claude Code 会分别写入 Haiku、Sonnet、Opus，Sonnet 同时作为默认模型；模型多时可在下拉中搜索并滚动选择。'
-    : t('ui.selectFromSiteModels', { siteName: ccSwitchSiteName.value }),
-)
 
 onMounted(() => {
   loadApiKeys()
 })
 
 watch(showKeyDialog, (isOpen) => {
-  if (!isOpen && pendingFirstInstallApiKey.value) {
+  if (!isOpen && createdApiKey.value) {
     closeCreatedKeyDialog()
   }
 })
@@ -1119,207 +913,28 @@ function openInstallDialog(apiKey: ApiKey) {
   showInstallDialog.value = true
 }
 
-function uniqueModelNames(models: Array<{ name?: string | null; display_name?: string | null }>): string[] {
-  const names = new Set<string>()
-  for (const model of models) {
-    const name = String(model.name || '').trim()
-    if (name) names.add(name)
-  }
-  return Array.from(names)
-}
-
-function findRecommendedModel(
-  models: string[],
-  predicate: (model: string) => boolean,
-): string | undefined {
-  return models.find(model => predicate(model.toLowerCase()))
-}
-
-function recommendedDefaultCcSwitchModel(targetApp: CcSwitchTargetApp, models: string[]): string {
-  const findModel = (predicate: (model: string) => boolean) =>
-    findRecommendedModel(models, predicate)
-
-  if (targetApp === 'claude') {
-    return findModel(model => model.includes('claude') && model.includes('sonnet'))
-      || findModel(model => model.includes('claude'))
-      || findModel(model => model.startsWith('gpt') || model.includes('gpt-'))
-      || models[0]
-      || ''
-  }
-
-  if (targetApp === 'gemini') {
-    return findModel(model => model.includes('gemini')) || models[0] || ''
-  }
-
-  return findModel(model => model.startsWith('gpt') || model.includes('gpt-'))
-    || models[0]
-    || ''
-}
-
-function recommendedCcSwitchModelIds(targetApp: CcSwitchTargetApp, models: string[]): Record<CcSwitchModelFieldKey, string> {
-  const defaultModel = recommendedDefaultCcSwitchModel(targetApp, models)
-
-  if (targetApp !== 'claude') {
-    return {
-      default: defaultModel,
-      haiku: '',
-      sonnet: '',
-      opus: '',
-    }
-  }
-
-  const gptFallback = findRecommendedModel(
-    models,
-    model => model.startsWith('gpt') || model.includes('gpt-'),
-  ) || defaultModel
-  const sonnet = findRecommendedModel(
-    models,
-    model => model.includes('sonnet'),
-  ) || findRecommendedModel(
-    models,
-    model => model.includes('claude'),
-  ) || gptFallback
-
-  return {
-    default: sonnet,
-    haiku: findRecommendedModel(models, model => model.includes('haiku')) || gptFallback,
-    sonnet,
-    opus: findRecommendedModel(models, model => model.includes('opus')) || sonnet,
-  }
-}
-
-function applyRecommendedCcSwitchModelIds(targetApp: CcSwitchTargetApp) {
-  const recommended = recommendedCcSwitchModelIds(targetApp, ccSwitchAvailableModels.value)
-  for (const field of ccSwitchModelFields.value) {
-    ccSwitchModelIds[field.key] = recommended[field.key]
-  }
-}
-
-function updateCcSwitchProviderName(value: string) {
-  ccSwitchProviderName.value = value
-  ccSwitchProviderNameDirty.value = true
-}
-
-function selectedCcSwitchModelIds(): CcSwitchModelIds {
-  if (ccSwitchTargetApp.value === 'claude') {
-    return {
-      default: ccSwitchModelIds.sonnet.trim(),
-      haiku: ccSwitchModelIds.haiku.trim(),
-      sonnet: ccSwitchModelIds.sonnet.trim(),
-      opus: ccSwitchModelIds.opus.trim(),
-    }
-  }
-
-  return {
-    default: ccSwitchModelIds.default.trim(),
-  }
-}
-
-async function prepareCcSwitchDialog() {
-  ccSwitchPreparing.value = true
-  try {
-    const [clientConfig, modelsResponse] = await Promise.all([
-      meApi.getClientConfig(),
-      meApi.getAvailableModels({ limit: 1000 }),
-    ])
-    ccSwitchBaseUrl.value = clientConfig.base_url
-    ccSwitchSiteName.value = defaultCcSwitchProviderName(clientConfig.site_name)
-    if (!ccSwitchProviderNameDirty.value) {
-      ccSwitchProviderName.value = ccSwitchSiteName.value
-    }
-    ccSwitchAvailableModels.value = uniqueModelNames(modelsResponse.models || [])
-    applyRecommendedCcSwitchModelIds(ccSwitchTargetApp.value)
-  } catch (error) {
-    log.error('加载 CC Switch 导入配置失败:', error)
-    showError(parseApiError(error, t('ui.failedToLoadCcSwitchImportSettings')))
-  } finally {
-    ccSwitchPreparing.value = false
-  }
-}
-
-async function openCcSwitchImportDialog(apiKey: ApiKey, plainApiKey = '') {
+function openCcSwitchImportDialog(apiKey: ApiKey, plainApiKey = '') {
   selectedCcSwitchApiKey.value = apiKey
   ccSwitchPlainApiKey.value = plainApiKey
-  ccSwitchTargetApp.value = 'claude'
-  ccSwitchProviderNameDirty.value = false
-  ccSwitchProviderName.value = ccSwitchSiteName.value
-  ccSwitchBaseUrl.value = ''
-  ccSwitchAvailableModels.value = []
-  for (const key of Object.keys(ccSwitchModelIds) as CcSwitchModelFieldKey[]) {
-    ccSwitchModelIds[key] = ''
-  }
   showCcSwitchDialog.value = true
-  await prepareCcSwitchDialog()
 }
 
-async function openCcSwitchImportDialogForCreatedKey() {
+function openCcSwitchImportDialogForCreatedKey() {
   if (!createdApiKey.value || !newKeyValue.value) return
   pendingFirstInstallApiKey.value = null
-  showKeyDialog.value = false
-  await openCcSwitchImportDialog(createdApiKey.value, newKeyValue.value)
+  openCcSwitchImportDialog(createdApiKey.value, newKeyValue.value)
+  closeCreatedKeyDialog()
 }
 
-function selectCcSwitchTarget(value: CcSwitchTargetApp) {
-  ccSwitchTargetApp.value = value
-  applyRecommendedCcSwitchModelIds(value)
-}
-
-function isMissingFullApiKeyError(message: string): boolean {
-  return message.includes('没有存储完整密钥信息') || message.includes('缺少完整密钥')
-}
-
-async function confirmCcSwitchImport() {
-  if (!selectedCcSwitchApiKey.value) return
-
-  if (!ccSwitchHasModelOptions.value) {
-    showError(t('ui.noModelsAvailableAskAnAdministratorToConfigureModelsBeforeb336abe'))
-    return
-  }
-
-  const missingModelField = ccSwitchModelFields.value.find(field => !ccSwitchModelIds[field.key].trim())
-  if (missingModelField) {
-    showError(`请填写${missingModelField.label}`)
-    return
-  }
-
-  ccSwitchLoading.value = true
-  try {
-    const apiKey = ccSwitchPlainApiKey.value
-      || (await meApi.getFullApiKey(selectedCcSwitchApiKey.value.id)).key
-    const baseUrl = ccSwitchBaseUrl.value || (await meApi.getClientConfig()).base_url
-    const importUrl = buildCcSwitchProviderImportUrl({
-      targetApp: ccSwitchTargetApp.value,
-      baseUrl,
-      apiKey,
-      apiKeyName: selectedCcSwitchApiKey.value.name,
-      siteName: ccSwitchSiteName.value,
-      modelIds: selectedCcSwitchModelIds(),
-      providerName: ccSwitchProviderName.value,
-    })
-
-    if (importUrl.length > 8000) {
-      showError(t('ui.theCcSwitchImportUrlIsTooLongSelectFewer'))
-      return
-    }
-
-    window.location.href = importUrl
-    success(t('ui.allowYourBrowserToOpenCcSwitchWhenPrompted'))
-    showCcSwitchDialog.value = false
-  } catch (error) {
-    log.error('生成 CC Switch 导入链接失败:', error)
-    const message = parseApiError(error, t('ui.failedToGenerateCcSwitchImportUrl'))
-    showError(
-      isMissingFullApiKeyError(message)
-        ? t('ui.theFullKeyIsUnavailableCreateANewApiKey')
-        : message,
-    )
-  } finally {
-    ccSwitchLoading.value = false
-  }
+function closeCcSwitchImportDialog() {
+  showCcSwitchDialog.value = false
+  selectedCcSwitchApiKey.value = null
+  ccSwitchPlainApiKey.value = ''
 }
 
 function closeCreatedKeyDialog() {
   showKeyDialog.value = false
+  newKeyValue.value = ''
   const pending = pendingFirstInstallApiKey.value
   pendingFirstInstallApiKey.value = null
   createdApiKey.value = null
@@ -1380,7 +995,7 @@ async function saveApiKey() {
       })
       success(t('ui.apiKeyUpdated'))
     } else {
-      const newKey = await meApi.createApiKey({
+      const { key, ...newKey } = await meApi.createApiKey({
         name: newKeyName.value,
         rate_limit: newKeyRateLimit.value ?? 0,
         concurrent_limit: newKeyConcurrentLimit.value,
@@ -1395,7 +1010,7 @@ async function saveApiKey() {
             }
           : {}),
       })
-      newKeyValue.value = newKey.key || ''
+      newKeyValue.value = key || ''
       createdApiKey.value = newKey
       if (isCreatingFirstApiKey) {
         pendingFirstInstallApiKey.value = newKey

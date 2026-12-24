@@ -220,6 +220,12 @@ export type InstallTargetCli = 'claude_code' | 'codex_cli' | 'gemini_cli'
 export type InstallTargetSystem = 'macos' | 'linux' | 'windows' | 'auto'
 export type InstallSessionTargetSystem = Exclude<InstallTargetSystem, 'auto'>
 
+export interface CreateApiKeyInstallSessionRequest {
+  target_cli: InstallTargetCli
+  target_system: InstallSessionTargetSystem
+  codex_native_image_gen?: boolean
+}
+
 export interface ApiKeyInstallSession {
   install_code: string
   expires_at_unix_secs: number
@@ -228,6 +234,7 @@ export interface ApiKeyInstallSession {
   target_cli_label: string
   target_system: InstallTargetSystem
   target_system_label: string
+  codex_native_image_gen?: boolean
   unix_command: string
   powershell_command: string
 }
@@ -352,7 +359,7 @@ export const meApi = {
 
   async createApiKeyInstallSession(
     keyId: string,
-    data: { target_cli: InstallTargetCli; target_system: InstallSessionTargetSystem }
+    data: CreateApiKeyInstallSessionRequest
   ): Promise<ApiKeyInstallSession> {
     const response = await apiClient.post<ApiKeyInstallSession>(
       `/api/users/me/api-keys/${keyId}/install-sessions`,
@@ -498,6 +505,7 @@ export const meApi = {
   async getAvailableModels(params?: {
     skip?: number
     limit?: number
+    standalone_key_id?: string
     search?: string
     include_model_status?: boolean
   }): Promise<{

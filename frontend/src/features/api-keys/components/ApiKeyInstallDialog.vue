@@ -60,6 +60,30 @@
         </div>
       </div>
 
+      <div
+        v-if="installCli === 'codex_cli'"
+        class="flex items-start justify-between gap-4 rounded-lg border border-border/60 bg-muted/20 p-3.5"
+      >
+        <div class="space-y-1">
+          <Label
+            for="install-codex-native-imagegen"
+            class="text-sm font-medium cursor-pointer"
+          >
+            {{ t('ui.codexNativeImageGenCompat') }}
+          </Label>
+          <p class="text-xs text-muted-foreground leading-relaxed">
+            {{ t('ui.codexNativeImageGenInstallHint') }}
+          </p>
+        </div>
+        <Switch
+          id="install-codex-native-imagegen"
+          data-testid="install-codex-native-imagegen-switch"
+          :model-value="codexNativeImageGen"
+          :disabled="installLoading"
+          @update:model-value="toggleCodexNativeImageGen"
+        />
+      </div>
+
       <div class="space-y-2">
         <div class="flex items-center justify-between gap-2">
           <Label class="text-sm font-semibold">{{ t('ui.copyAndRunOnTheTargetMachine') }}</Label>
@@ -125,8 +149,8 @@ import { useI18n } from '@/i18n'
 
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { CheckCircle, Copy, Terminal } from 'lucide-vue-next'
-import { Button, Dialog, Label } from '@/components/ui'
-import type { ApiKeyInstallSession, InstallSessionTargetSystem, InstallTargetCli } from '@/api/me'
+import { Button, Dialog, Label, Switch } from '@/components/ui'
+import type { ApiKeyInstallSession, CreateApiKeyInstallSessionRequest, InstallSessionTargetSystem, InstallTargetCli } from '@/api/me'
 import { useClipboard } from '@/composables/useClipboard'
 import { useSiteInfo } from '@/composables/useSiteInfo'
 import { useToast } from '@/composables/useToast'
@@ -148,7 +172,7 @@ const props = defineProps<{
   apiKey: InstallableApiKey | null
   createSession: (
     apiKeyId: string,
-    data: { target_cli: InstallTargetCli; target_system: InstallSessionTargetSystem },
+    data: CreateApiKeyInstallSessionRequest,
   ) => Promise<ApiKeyInstallSession>
 }>()
 
@@ -164,7 +188,7 @@ const { copyToClipboard } = useClipboard()
 
 const installCliOptions: Array<{ value: InstallTargetCli; label: string }> = [
   { value: 'claude_code', label: 'Claude Code' },
-  { value: 'codex_cli', label: 'Codex CLI' },
+  { value: 'codex_cli', label: 'Codex' },
   { value: 'gemini_cli', label: 'Gemini CLI' }
 ]
 
@@ -184,6 +208,7 @@ function detectCurrentSystem(): InstallSessionTargetSystem {
 
 const installCli = ref<InstallTargetCli>('claude_code')
 const installSystem = ref<InstallSessionTargetSystem>(detectCurrentSystem())
+const codexNativeImageGen = ref(false)
 const installSession = ref<ApiKeyInstallSession | null>(null)
 const installLoading = ref(false)
 const installCopied = ref(false)
@@ -228,6 +253,11 @@ async function selectInstallSystem(value: InstallSessionTargetSystem) {
   await refreshInstallCommand()
 }
 
+async function toggleCodexNativeImageGen(value: boolean) {
+  codexNativeImageGen.value = value
+  await refreshInstallCommand()
+}
+
 async function refreshInstallCommand() {
   if (!props.apiKey) return
   const currentRequest = ++requestId
@@ -235,10 +265,14 @@ async function refreshInstallCommand() {
   installSession.value = null
   resetInstallCopiedState()
   try {
-    const session = await props.createSession(props.apiKey.id, {
+    const payload: CreateApiKeyInstallSessionRequest = {
       target_cli: installCli.value,
       target_system: installSystem.value,
-    })
+    }
+    if (installCli.value === 'codex_cli' && codexNativeImageGen.value) {
+      payload.codex_native_image_gen = true
+    }
+    const session = await props.createSession(props.apiKey.id, payload)
     if (currentRequest !== requestId) return
     installSession.value = session
   } catch (err: unknown) {
@@ -267,6 +301,7 @@ async function copyInstallCommand() {
 watch(() => [props.open, props.apiKey?.id] as const, ([open]) => {
   if (!open) {
     requestId += 1
+    codexNativeImageGen.value = false
     installSession.value = null
     resetInstallCopiedState()
     return

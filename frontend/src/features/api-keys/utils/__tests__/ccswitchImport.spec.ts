@@ -127,6 +127,34 @@ describe('ccswitchImport', () => {
       'model_catalog_url = "https://aether.example.com/codex/models"',
     ].join('\n'))
     expect(config.config).toContain('wire_api = "responses"')
+    expect(config.config).toContain('requires_openai_auth = true')
+    expect(config.config).not.toContain('experimental_bearer_token')
+    expect(config.config).not.toContain('x-openai-actor-authorization')
+    expect(config.config).not.toContain('[features.code_mode]')
+  })
+
+  it('adds native image_gen registration fields to Codex TOML when enabled', () => {
+    const { config } = parseImportUrl(buildCcSwitchProviderImportUrl({
+      ...baseInput,
+      targetApp: 'codex',
+      codexNativeImageGen: true,
+    }))
+
+    expect(config.auth).toEqual({ OPENAI_API_KEY: 'sk-user-live-1' })
+    expect(config.config).toContain('requires_openai_auth = false')
+    expect(config.config).toContain('experimental_bearer_token = "sk-user-live-1"')
+    expect(config.config).toContain([
+      '[model_providers.uptoken.http_headers]',
+      'x-openai-actor-authorization = "local-relay-imagegen-opt-in-not-an-openai-credential"',
+    ].join('\n'))
+    expect(config.config).toContain([
+      '[features]',
+      'image_generation = true',
+    ].join('\n'))
+    expect(config.config).toContain([
+      '[features.code_mode]',
+      'direct_only_tool_namespaces = ["image_gen"]',
+    ].join('\n'))
   })
 
   it('uses the site name in the import, Codex config and usage fallback when a custom name is entered', () => {

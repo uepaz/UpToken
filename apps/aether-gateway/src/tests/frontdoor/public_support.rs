@@ -10874,8 +10874,20 @@ async fn gateway_rejects_access_and_refresh_tokens_from_a_stale_security_version
 
 #[tokio::test]
 async fn gateway_handles_users_me_available_models_locally_without_proxying_upstream() {
+    check_available_models_catalog(false).await;
+}
+
+#[tokio::test]
+async fn gateway_filters_admin_available_models_by_standalone_key_before_pagination() {
+    check_available_models_catalog(true).await;
+}
+
+async fn check_available_models_catalog(admin_import: bool) {
     let now = Utc::now();
-    let user = sample_auth_user(now);
+    let mut user = sample_auth_user(now);
+    if admin_import {
+        user.role = "admin".to_string();
+    }
     let access_token = build_test_auth_token(
         "access",
         serde_json::Map::from_iter([
@@ -10897,11 +10909,14 @@ async fn gateway_handles_users_me_available_models_locally_without_proxying_upst
             sample_public_global_model("gm-1", "gpt-5", "GPT 5", true),
             sample_public_global_model("gm-2", "claude-sonnet-4-5", "Claude Sonnet 4.5", true),
             sample_public_global_model("gm-3", "disabled-model", "Disabled Model", false),
+            sample_public_global_model("gm-4", "other-model", "Other", true),
         ])
         .with_active_global_model_refs(vec![
             StoredProviderActiveGlobalModel::new("provider-openai".to_string(), "gm-1".to_string())
                 .expect("active global model ref should build"),
             StoredProviderActiveGlobalModel::new("provider-claude".to_string(), "gm-2".to_string())
+                .expect("active global model ref should build"),
+            StoredProviderActiveGlobalModel::new("provider-openai".to_string(), "gm-4".to_string())
                 .expect("active global model ref should build"),
         ]),
     );
@@ -10921,6 +10936,35 @@ async fn gateway_handles_users_me_available_models_locally_without_proxying_upst
             )
             .with_provider_catalog_reader(provider_catalog_repository)
             .with_user_reader(user_repository);
+            let data_state = if admin_import {
+                let key = StoredAuthApiKeyExportRecord::new(
+                    "user-auth-1".to_string(),
+                    "standalone-import".to_string(),
+                    hash_api_key("sk-test-import"),
+                    None,
+                    Some("import".to_string()),
+                    Some(json!(["provider-openai"])),
+                    None,
+                    Some(json!(["gpt-5", "claude-sonnet-4-5"])),
+                    None,
+                    None,
+                    None,
+                    true,
+                    None,
+                    false,
+                    0,
+                    0,
+                    0.0,
+                    true,
+                )
+                .expect("standalone key");
+                data_state.attach_auth_api_key_repository_for_tests(Arc::new(
+                    InMemoryAuthApiKeySnapshotRepository::seed(vec![])
+                        .with_export_records(vec![key]),
+                ))
+            } else {
+                data_state
+            };
             AppState::new()
                 .expect("gateway should build")
                 .with_data_state_for_tests(data_state)
@@ -10934,9 +10978,14 @@ async fn gateway_handles_users_me_available_models_locally_without_proxying_upst
         })
         .await;
 
+    let query = if admin_import {
+        "standalone_key_id=standalone-import&limit=1"
+    } else {
+        "search=gpt&skip=0&limit=10"
+    };
     let response = reqwest::Client::new()
         .get(format!(
-            "{gateway_url}/api/users/me/available-models?search=gpt&skip=0&limit=10"
+            "{gateway_url}/api/users/me/available-models?{query}"
         ))
         .header("authorization", format!("Bearer {access_token}"))
         .header("x-client-device-id", "device-users-me-available-models")
