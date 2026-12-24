@@ -182,6 +182,26 @@ describe('MyApiKeys CC Switch import', () => {
     expect(document.body.textContent).toContain('从 UpToken 的可用模型中选择')
   })
 
+  it('prefers gpt-6.2-sol as the default model for Codex when available', async () => {
+    meApiMock.getApiKeys.mockResolvedValue([apiKey()])
+    meApiMock.getAvailableModels.mockResolvedValue({
+      models: [
+        { id: 'gm-1', name: 'claude-sonnet-4', display_name: 'Claude Sonnet 4', is_active: true },
+        { id: 'gm-2', name: 'gpt-6.1-sol', display_name: 'GPT 6.1 Sol', is_active: true },
+        { id: 'gm-3', name: 'gpt-6.2-sol', display_name: 'GPT 6.2 Sol', is_active: true },
+      ],
+      total: 3,
+    })
+
+    await mountMyApiKeys()
+    document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-open-user-key-1"]')?.click()
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[data-testid="ccswitch-target-codex"]')?.click()
+    await flushPromises()
+
+    expect(document.querySelector<HTMLElement>('[data-testid="ccswitch-model-select-default"]')?.textContent).toContain('gpt-6.2-sol')
+  })
+
   it('shows a specific message when an existing key cannot return full key material', async () => {
     meApiMock.getApiKeys.mockResolvedValue([apiKey()])
     meApiMock.getFullApiKey.mockRejectedValue({

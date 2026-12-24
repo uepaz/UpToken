@@ -94,7 +94,7 @@
                 <SelectValue :placeholder="t('ui.selectModelId')" />
               </SelectTrigger>
               <SelectContent
-                class="max-w-[min(26rem,calc(100vw-4rem))] max-h-[22rem]"
+                class="max-w-[min(26rem,calc(100vw-4rem))] max-h-[min(22rem,var(--radix-select-content-available-height,22rem))]"
                 :search-placeholder="t('ui.searchModelIds')"
                 :search-threshold="4"
               >
@@ -307,6 +307,8 @@ function findRecommendedModel(
   return models.find(model => predicate(model.toLowerCase()))
 }
 
+const CODEX_PREFERRED_DEFAULT_MODEL = 'gpt-6.2-sol'
+
 function recommendedDefaultModel(app: CcSwitchTargetApp, models: string[]): string {
   const findModel = (predicate: (model: string) => boolean) =>
     findRecommendedModel(models, predicate)
@@ -314,6 +316,13 @@ function recommendedDefaultModel(app: CcSwitchTargetApp, models: string[]): stri
   if (app === 'claude') {
     return findModel(model => model.includes('claude') && model.includes('sonnet'))
       || findModel(model => model.includes('claude'))
+      || findModel(model => model.startsWith('gpt') || model.includes('gpt-'))
+      || models[0]
+      || ''
+  }
+
+  if (app === 'codex') {
+    return findModel(model => model === CODEX_PREFERRED_DEFAULT_MODEL)
       || findModel(model => model.startsWith('gpt') || model.includes('gpt-'))
       || models[0]
       || ''

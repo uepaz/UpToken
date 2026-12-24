@@ -50,8 +50,11 @@ function extractText(node: unknown): string {
 }
 
 const normalizedText = computed(() => {
+  if (props.textValue !== undefined) {
+    return props.textValue.trim()
+  }
   const slotText = extractText(slots.default?.()).replace(/\s+/g, ' ').trim()
-  return (props.textValue ?? slotText ?? props.value).trim()
+  return (slotText || props.value).trim()
 })
 
 const isHidden = computed(

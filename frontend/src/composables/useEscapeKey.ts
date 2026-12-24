@@ -15,6 +15,11 @@ function globalEscapeHandler(event: KeyboardEvent) {
   // 只处理 ESC 键
   if (event.key !== 'Escape') return
 
+  // 若存在打开的 Radix 弹层（如 Select / Popover / DropdownMenu），先交给弹层处理 ESC
+  if (document.querySelector('[data-radix-popper-content-wrapper] [data-state="open"]')) {
+    return
+  }
+
   // 从栈顶向栈底查找能处理 ESC 键的对话框
   // 倒序遍历，先检查最后加入的（栈顶）
   for (let i = dialogStack.value.length - 1; i >= 0; i--) {
