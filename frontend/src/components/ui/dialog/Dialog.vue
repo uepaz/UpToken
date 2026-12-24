@@ -104,7 +104,7 @@
 <script setup lang="ts">
 import { computed, nextTick, provide, ref, useSlots, watch, type Component } from 'vue'
 import { useEscapeKey } from '@/composables/useEscapeKey'
-import { DIALOG_CONTEXT_KEY } from './context'
+import { DIALOG_CONTEXT_KEY, DIALOG_Z_INDEX_KEY } from './context'
 
 // Props 定义
 const props = defineProps<{
@@ -191,6 +191,7 @@ const contentBodyClass = computed(() => [
 const containerZIndex = computed(() => props.zIndex || 60)
 const backdropZIndex = computed(() => props.zIndex || 60)
 const contentZIndex = computed(() => (props.zIndex || 60) + 10)
+provide(DIALOG_Z_INDEX_KEY, contentZIndex)
 
 const dialogPanelRef = ref<HTMLElement | null>(null)
 let previouslyFocusedElement: HTMLElement | null = null

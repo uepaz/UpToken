@@ -3,32 +3,33 @@
     <SelectContentPrimitive
       v-bind="$attrs"
       :class="contentClass"
+      :style="contentStyle"
       :position="position"
       :side="side"
       :side-offset="sideOffset"
       :align="align"
       :align-offset="alignOffset"
     >
-      <SelectViewport :class="viewportClass">
-        <div
-          v-if="showSearchInput"
-          class="sticky top-0 z-10 bg-card/95 px-1 pt-1 pb-2 backdrop-blur supports-[backdrop-filter]:bg-card/85"
-        >
-          <div class="relative">
-            <Search
-              class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-            />
-            <Input
-              ref="searchInputRef"
-              v-model="searchQuery"
-              :placeholder="searchPlaceholder ?? t('common.searchPlaceholder')"
-              :aria-label="searchPlaceholder ?? t('common.searchPlaceholder')"
-              class="h-9 rounded-xl border-border/60 bg-background/80 pl-9 pr-3 text-sm"
-              @keydown.stop
-            />
-          </div>
+      <div
+        v-if="showSearchInput"
+        class="shrink-0 border-b border-border/60 bg-card p-2"
+      >
+        <div class="relative">
+          <Search
+            class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            ref="searchInputRef"
+            v-model="searchQuery"
+            :placeholder="searchPlaceholder ?? t('common.searchPlaceholder')"
+            :aria-label="searchPlaceholder ?? t('common.searchPlaceholder')"
+            class="h-9 rounded-xl border-border/60 bg-background pl-9 pr-3 text-sm"
+            @keydown="handleSearchKeydown"
+          />
         </div>
+      </div>
 
+      <SelectViewport :class="viewportClass">
         <slot />
 
         <div
@@ -61,7 +62,7 @@ import {
 } from 'vue'
 import Input from './input.vue'
 import { cn } from '@/lib/utils'
-import { DIALOG_CONTEXT_KEY } from './dialog/context'
+import { DIALOG_Z_INDEX_KEY } from './dialog/context'
 import {
   SELECT_SEARCH_CONTEXT_KEY,
   type RegisteredSelectItem,
@@ -96,10 +97,13 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const { t } = useI18n()
-const isInsideDialog = inject(DIALOG_CONTEXT_KEY, false)
-const shouldDisablePortal = computed(
-  () => props.disablePortal ?? isInsideDialog,
-)
+const dialogZIndex = inject(DIALOG_Z_INDEX_KEY, null)
+const shouldDisablePortal = computed(() => props.disablePortal ?? false)
+const contentStyle = computed(() => {
+  if (!dialogZIndex) return undefined
+  const requiredZIndex = dialogZIndex.value + 20
+  return requiredZIndex > 200 ? { zIndex: requiredZIndex } : undefined
+})
 const searchQuery = ref('')
 const searchInputRef = ref<InstanceType<typeof Input> | null>(null)
 const registeredItems = ref<Record<string, RegisteredSelectItem>>({})
@@ -178,16 +182,23 @@ watch(showSearchInput, async (visible) => {
   searchInputRef.value?.inputRef?.focus()
 })
 
+function handleSearchKeydown(event: KeyboardEvent) {
+  if (event.key === 'Tab' || event.key === 'Escape' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    return
+  }
+  event.stopPropagation()
+}
+
 const contentClass = computed(() =>
   cn(
-    'z-[200] max-h-96 min-w-[var(--radix-select-trigger-width,8rem)] max-w-[min(calc(100vw-1rem),var(--radix-select-content-available-width,100vw))] overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-2xl backdrop-blur-xl pointer-events-auto',
+    'z-[200] max-h-[min(24rem,var(--radix-select-content-available-height,24rem))] min-w-[var(--radix-select-trigger-width,8rem)] max-w-[min(calc(100vw-1rem),var(--radix-select-content-available-width,100vw))] overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-2xl backdrop-blur-xl pointer-events-auto',
     'data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',
     'data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2',
     props.class,
   ),
 )
 
-const viewportClass = 'p-1 max-h-[var(--radix-select-content-available-height)]'
+const viewportClass = 'min-h-0 flex-1 overflow-y-auto overscroll-contain p-1'
 
 onUnmounted(() => {
   searchQuery.value = ''
