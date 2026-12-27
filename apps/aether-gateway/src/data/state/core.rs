@@ -3,6 +3,7 @@ use aether_data_contracts::repository::candidate_selection::MinimalCandidateSele
 use aether_data_contracts::repository::candidates::RequestCandidateReadRepository;
 use aether_data_contracts::repository::provider_catalog::ProviderCatalogReadRepository;
 
+use aether_data_contracts::repository::users::RegistrationPrivacyPolicy;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -871,6 +872,54 @@ impl GatewayDataState {
             backends.find_system_config_value(key),
         )
         .await
+    }
+
+    pub(crate) async fn registration_privacy_policy(
+        &self,
+    ) -> Result<RegistrationPrivacyPolicy, DataLayerError> {
+        if let Some(values) = &self.system_config_values {
+            let values = values.read().expect("system config values lock");
+            return Ok(RegistrationPrivacyPolicy::from_config(|key| {
+                values.get(key).map(|entry| &entry.value)
+            }));
+        }
+        match self.backends.as_ref().and_then(DataBackends::postgres) {
+            Some(db) => db.registration_privacy_policy().await,
+            None => Ok(RegistrationPrivacyPolicy::from_config(|_| None)),
+        }
+    }
+
+    pub(crate) async fn save_registration_privacy_policy(
+        &self,
+        policy: &RegistrationPrivacyPolicy,
+    ) -> Result<(), DataLayerError> {
+        if let Some(values) = &self.system_config_values {
+            let mut values = values.write().expect("system config values lock");
+            RegistrationPrivacyPolicy::from_config(|key| values.get(key).map(|entry| &entry.value))
+                .validate_update(policy)?;
+            for (key, value) in policy.config_values() {
+                let entry = StoredSystemConfigEntry {
+                    key: key.to_string(),
+                    value,
+                    description: values.get(key).and_then(|entry| entry.description.clone()),
+                    updated_at_unix_secs: Some(current_system_config_updated_at_unix_secs()),
+                };
+                values.insert(key.to_string(), entry);
+            }
+        } else {
+            let db = self
+                .backends
+                .as_ref()
+                .and_then(DataBackends::postgres)
+                .ok_or_else(|| {
+                    DataLayerError::InvalidConfiguration("missing system config store".into())
+                })?;
+            db.save_registration_privacy_policy(policy).await?;
+        }
+        for key in RegistrationPrivacyPolicy::KEYS {
+            self.clear_cached_system_config_value(key);
+        }
+        Ok(())
     }
 
     pub(crate) async fn find_system_config_value_strong(

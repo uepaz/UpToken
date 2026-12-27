@@ -355,12 +355,26 @@ impl GatewayDataState {
         email_verified: bool,
         username: String,
         created_at: chrono::DateTime<chrono::Utc>,
+        privacy_policy_version: Option<&str>,
     ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
         let Some(repository) = self.user_reader.as_ref() else {
             return Ok(None);
         };
+        // In-memory repositories share the gateway's config store. PostgreSQL
+        // performs the same check inside the account creation transaction.
+        if self.system_config_values.is_some() {
+            self.registration_privacy_policy()
+                .await?
+                .accepted_version(privacy_policy_version)?;
+        }
         repository
-            .create_oauth_auth_user(email, email_verified, username, created_at)
+            .create_oauth_auth_user(
+                email,
+                email_verified,
+                username,
+                created_at,
+                privacy_policy_version,
+            )
             .await
     }
 

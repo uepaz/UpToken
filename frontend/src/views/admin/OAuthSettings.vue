@@ -779,6 +779,7 @@ async function handleTest() {
       authorization_url_override: form.value.authorization_url_override.trim() || null,
       token_url_override: form.value.token_url_override.trim() || null,
       redirect_uri: form.value.redirect_uri.trim(),
+      extra_config: parseJsonOrNull(form.value.extra_config_json),
     }
     const result = await oauthApi.admin.testProviderConfig(providerType, testPayload)
     lastTestResult.value = result

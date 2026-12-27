@@ -56,6 +56,7 @@ function errorMessageFromCode(code: string): string {
     email_is_ldap: t('site.auth.emailIsLdap'),
     email_is_oauth: t('site.auth.emailIsOauth'),
     registration_disabled: t('site.auth.registrationDisabled'),
+    privacy_policy_required: t('site.auth.privacyPolicyRequired'),
     oauth_already_bound: t('site.auth.oauthAlreadyBound'),
     already_bound_provider: t('site.auth.alreadyBoundProvider'),
     last_oauth_binding: t('site.auth.lastOauthBinding'),
@@ -81,6 +82,10 @@ onMounted(async () => {
   if (typeof errorCode === 'string' && errorCode) {
     showError(errorMessageFromCode(errorCode))
     clearUrlState()
+    if (errorCode === 'privacy_policy_required') {
+      await router.replace('/register')
+      return
+    }
     const redirectPath = consumeRedirectPath()
     await router.replace(redirectPath || '/')
     return

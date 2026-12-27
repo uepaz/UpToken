@@ -9831,6 +9831,7 @@ async fn gateway_rejects_deleting_disabled_oauth_provider_with_user_bindings_imp
             false,
             "bound-user".to_string(),
             now,
+            None,
         )
         .await
         .expect("OAuth user should create")

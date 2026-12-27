@@ -12,7 +12,7 @@ pub(super) fn classify_oauth_route(
             "user:oauth",
             false,
         ))
-    } else if method == http::Method::GET
+    } else if matches!(*method, http::Method::GET | http::Method::POST)
         && normalized_path.starts_with("/api/oauth/")
         && normalized_path.ends_with("/authorize")
     {

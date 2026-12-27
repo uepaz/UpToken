@@ -1156,6 +1156,40 @@ impl PostgresBackend {
         Ok(summary)
     }
 
+    pub async fn registration_privacy_policy(
+        &self,
+    ) -> Result<aether_data_contracts::repository::users::RegistrationPrivacyPolicy, DataLayerError>
+    {
+        let mut conn = self.pool().acquire().await.map_postgres_err()?;
+        aether_data_postgres::read_registration_privacy_policy(&mut conn).await
+    }
+
+    pub async fn save_registration_privacy_policy(
+        &self,
+        policy: &aether_data_contracts::repository::users::RegistrationPrivacyPolicy,
+    ) -> Result<(), DataLayerError> {
+        let mut tx = self.pool().begin().await.map_postgres_err()?;
+        // Serialize edits even before the first policy row exists.
+        sqlx::query("LOCK TABLE system_configs IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .map_postgres_err()?;
+        aether_data_postgres::read_registration_privacy_policy(&mut tx)
+            .await?
+            .validate_update(policy)?;
+        for (key, value) in policy.config_values() {
+            sqlx::query(UPSERT_SYSTEM_CONFIG_VALUE_SQL)
+                .bind(uuid::Uuid::new_v4().to_string())
+                .bind(key)
+                .bind(value)
+                .bind(Option::<&str>::None)
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
+        }
+        tx.commit().await.map_postgres_err()
+    }
+
     pub async fn find_system_config_value(
         &self,
         key: &str,

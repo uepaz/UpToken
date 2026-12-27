@@ -1027,6 +1027,11 @@ export const adminApi = {
       requestConfig,
     )
     cache.delete(ALL_SYSTEM_CONFIGS_CACHE_KEY)
+    if (key === 'registration_privacy_policy') {
+      for (const field of ['enabled', 'format', 'content', 'version']) {
+        cache.delete(buildCacheKey('admin:system:config', { key: `${key}_${field}` }))
+      }
+    }
     cache.delete(buildCacheKey('admin:system:config', { key }))
     return response.data
   },

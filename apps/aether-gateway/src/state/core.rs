@@ -848,6 +848,27 @@ impl AppState {
         Ok(value)
     }
 
+    pub(crate) async fn registration_privacy_policy(
+        &self,
+    ) -> Result<aether_data_contracts::repository::users::RegistrationPrivacyPolicy, GatewayError>
+    {
+        self.data
+            .registration_privacy_policy()
+            .await
+            .map_err(|err| GatewayError::Internal(err.to_string()))
+    }
+
+    pub(crate) async fn save_registration_privacy_policy(
+        &self,
+        policy: &aether_data_contracts::repository::users::RegistrationPrivacyPolicy,
+    ) -> Result<(), aether_data::DataLayerError> {
+        self.data.save_registration_privacy_policy(policy).await?;
+        for (key, value) in policy.config_values() {
+            self.remember_system_config_write(key, Some(value));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn read_system_config_json_value_strong(
         &self,
         key: &str,

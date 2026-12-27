@@ -41,6 +41,15 @@ function safeOAuthIconUrl(iconUrl: string): string | null {
   }
 }
 
+function matchAliasedBuiltinIcon(providerType: string): string | undefined {
+  const normalized = providerType.trim().toLowerCase()
+  const stripped = normalized.replace(/^(?:custom_oidc_|custom_|oidc_)/, '')
+  if (stripped && OAUTH_ICONS[stripped]) {
+    return OAUTH_ICONS[stripped]
+  }
+  return undefined
+}
+
 export function getOAuthIcon(providerType: string, iconUrl?: string | null): string {
   const builtin = OAUTH_ICONS[providerType.toLowerCase()]
   if (builtin) return builtin
@@ -48,5 +57,5 @@ export function getOAuthIcon(providerType: string, iconUrl?: string | null): str
   if (safeIconUrl) {
     return `<img src="${escapeHtmlAttribute(safeIconUrl)}" alt="" style="width:100%;height:100%;object-fit:contain;" />`
   }
-  return DEFAULT_ICON
+  return matchAliasedBuiltinIcon(providerType) ?? DEFAULT_ICON
 }

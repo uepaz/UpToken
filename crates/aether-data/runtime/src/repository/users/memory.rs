@@ -1150,6 +1150,7 @@ impl UserReadRepository for InMemoryUserReadRepository {
         email_verified: bool,
         username: String,
         created_at: chrono::DateTime<chrono::Utc>,
+        _privacy_policy_version: Option<&str>,
     ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
         if self.read_only {
             return Ok(None);
@@ -3482,6 +3483,7 @@ mod tests {
                 false,
                 "oauth_user".to_string(),
                 now,
+                None,
             )
             .await
             .expect("oauth user should create")
@@ -3704,12 +3706,12 @@ mod tests {
         let repository = Arc::new(InMemoryUserReadRepository::default());
         let now = chrono::Utc::now();
         let first_user = repository
-            .create_oauth_auth_user(None, false, "bind-first".to_string(), now)
+            .create_oauth_auth_user(None, false, "bind-first".to_string(), now, None)
             .await
             .expect("first user should create")
             .expect("first user should exist");
         let second_user = repository
-            .create_oauth_auth_user(None, false, "bind-second".to_string(), now)
+            .create_oauth_auth_user(None, false, "bind-second".to_string(), now, None)
             .await
             .expect("second user should create")
             .expect("second user should exist");
@@ -3790,6 +3792,7 @@ mod tests {
                 true,
                 "concurrent-oauth".to_string(),
                 now,
+                None,
             )
             .await
             .expect("oauth user should create")
@@ -3871,6 +3874,7 @@ mod tests {
                 true,
                 "enabled-link".to_string(),
                 now,
+                None,
             )
             .await
             .expect("oauth user should create")

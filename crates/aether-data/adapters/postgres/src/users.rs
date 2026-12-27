@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
+use aether_data_contracts::repository::users::RegistrationPrivacyPolicy;
 use aether_data_contracts::repository::users::{
     is_valid_bcrypt_hash, last_oauth_unbind_denial, normalize_user_group_name,
     BindUserOAuthLinkOutcome, BindUserOAuthLinkSessionExpectation, DeleteUserOAuthLinkOutcome,
@@ -15,6 +16,22 @@ use aether_data_contracts::repository::users::{
 use aether_data_contracts::DataLayerError;
 
 use crate::error::SqlxResultExt;
+
+pub async fn read_registration_privacy_policy(
+    conn: &mut sqlx::PgConnection,
+) -> Result<RegistrationPrivacyPolicy, DataLayerError> {
+    let rows: Vec<(String, serde_json::Value)> =
+        sqlx::query_as("SELECT key, value FROM system_configs WHERE key = ANY($1)")
+            .bind(RegistrationPrivacyPolicy::KEYS.as_slice())
+            .fetch_all(conn)
+            .await
+            .map_postgres_err()?;
+    Ok(RegistrationPrivacyPolicy::from_config(|key| {
+        rows.iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }))
+}
 
 const LIST_USERS_BY_IDS_SQL: &str = r#"
 SELECT
@@ -1595,19 +1612,31 @@ WHERE user_group_members.user_id IN (
         email_verified: bool,
         username: String,
         created_at: chrono::DateTime<chrono::Utc>,
+        privacy_policy_version: Option<&str>,
     ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
+        let mut tx = self.pool.begin().await.map_postgres_err()?;
+        // Row locks would miss a first-time policy enablement. SHARE permits concurrent
+        // registrations while excluding config writes until the user insert commits.
+        sqlx::query("LOCK TABLE system_configs IN SHARE MODE")
+            .execute(&mut *tx)
+            .await
+            .map_postgres_err()?;
+        let policy = read_registration_privacy_policy(&mut tx).await?;
+        let accepted_version = policy.accepted_version(privacy_policy_version)?;
         let user_id = uuid::Uuid::new_v4().to_string();
         sqlx::query(
             r#"
 INSERT INTO users (
   id, email, email_verified, username, password_hash, role, auth_source,
   allowed_providers_mode, allowed_api_formats_mode, allowed_models_mode, rate_limit_mode,
-  is_active, is_deleted, created_at, updated_at, last_login_at
+  is_active, is_deleted, created_at, updated_at, last_login_at,
+  privacy_policy_accepted_version, privacy_policy_accepted_at
 )
 VALUES (
   $1, $2, $3, $4, NULL, 'user'::userrole, 'oauth'::authsource,
   'inherit', 'inherit', 'inherit', 'inherit',
-  TRUE, FALSE, $5, $5, $5
+  TRUE, FALSE, $5, $5, $5,
+  $6::TEXT, CASE WHEN $6::TEXT IS NOT NULL THEN NOW() END
 )
 "#,
         )
@@ -1616,9 +1645,11 @@ VALUES (
         .bind(email_verified)
         .bind(username)
         .bind(created_at)
-        .execute(&self.pool)
+        .bind(accepted_version)
+        .execute(&mut *tx)
         .await
         .map_postgres_err()?;
+        tx.commit().await.map_postgres_err()?;
         self.find_user_auth_by_id(&user_id).await
     }
 
@@ -3720,9 +3751,16 @@ impl UserReadRepository for SqlxUserReadRepository {
         email_verified: bool,
         username: String,
         created_at: chrono::DateTime<chrono::Utc>,
+        privacy_policy_version: Option<&str>,
     ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        self.create_oauth_auth_user(email, email_verified, username, created_at)
-            .await
+        self.create_oauth_auth_user(
+            email,
+            email_verified,
+            username,
+            created_at,
+            privacy_policy_version,
+        )
+        .await
     }
 
     async fn find_oauth_link_owner(

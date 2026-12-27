@@ -66,7 +66,11 @@
               v-html="getOAuthIcon(oauthProviders[0].provider_type, oauthProviders[0].icon_url)"
             />
             <!-- eslint-enable vue/no-v-html -->
-            <span>{{ t('auth.login.oauthWithProvider', { provider: oauthProviders[0].display_name }) }}</span>
+            <span>
+              {{ allowRegistration
+                ? t('auth.login.oauthContinueWithProvider', { provider: oauthProviders[0].display_name })
+                : t('auth.login.oauthWithProvider', { provider: oauthProviders[0].display_name }) }}
+            </span>
           </button>
         </div>
 
@@ -242,6 +246,10 @@
     :turnstile-enabled="turnstileEnabled"
     :turnstile-site-key="turnstileSiteKey"
     :privacy-policy="privacyPolicy"
+    :oauth-providers="oauthProviders"
+    :oauth-registration-pending="oauthRegistrationPending"
+    @oauth-login="handleOAuthLogin"
+    @refresh-privacy-policy="refreshPrivacyPolicy"
     @success="handleRegisterSuccess"
     @switch-to-login="handleSwitchToLogin"
   />
@@ -260,10 +268,11 @@ import { useSiteInfo } from '@/composables/useSiteInfo'
 import { normalizePasswordPolicyLevel, type PasswordPolicyLevel } from '@/utils/passwordPolicy'
 import { isDemoMode, DEMO_ACCOUNTS } from '@/config/demo'
 import RegisterDialog from './RegisterDialog.vue'
-import { authApi, type RegistrationPrivacyPolicySettings } from '@/api/auth'
+import { authApi } from '@/api/auth'
 import { oauthApi, type OAuthProviderInfo } from '@/api/oauth'
 import { getClientDeviceId } from '@/utils/deviceId'
 import { getApiUrl } from '@/utils/url'
+import { useRegistrationPolicy } from '../composables/useRegistrationPolicy'
 import { getOAuthIcon } from '@/utils/oauth-icons'
 import { navigateAfterLogin } from '@/features/auth/utils/loginRedirect'
 import { useI18n } from '@/i18n'
@@ -293,12 +302,7 @@ const passwordPolicyLevel = ref<PasswordPolicyLevel>('weak')
 const turnstileEnabled = ref(false)
 const turnstileSiteKey = ref<string | null>(null)
 const allowRegistration = ref(false) // 由系统配置控制，默认关闭
-const privacyPolicy = ref<RegistrationPrivacyPolicySettings>({
-  enabled: false,
-  format: 'markdown',
-  content: '',
-  version: ''
-})
+const { privacyPolicy, refreshPrivacyPolicy, oauthRegistrationPending, startOAuthRegistration } = useRegistrationPolicy()
 
 // LDAP authentication settings
 const PREFERRED_AUTH_TYPE_KEY = 'aether_preferred_auth_type'
@@ -406,7 +410,11 @@ function consumeStoredRedirectPath(): string | null {
   return safePath === '/' ? null : safePath
 }
 
-function handleOAuthLogin(providerType: string) {
+async function handleOAuthLogin(providerType: string, privacyPolicyVersion?: string) {
+  if (privacyPolicyVersion) {
+    await startOAuthRegistration(providerType, privacyPolicyVersion)
+    return
+  }
   // 如果 sessionStorage 中没有 redirectPath（用户直接点击登录而非被守卫拦截），
   // 则不设置，让 AuthCallback 使用默认跳转逻辑
   const authorizeUrl = new URL(

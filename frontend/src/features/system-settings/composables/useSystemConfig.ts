@@ -387,6 +387,20 @@ export function useSystemConfig() {
   }
 
   async function saveBasicConfig() {
+    const version = String(systemConfig.value.registration_privacy_policy_version ?? '').trim() || '1'
+    if (Array.from(version).length > 64) {
+      error(translate('site.privacy.versionTooLong'))
+      return
+    }
+    const previous = originalConfig.value
+    if (previous?.registration_privacy_policy_enabled &&
+      version === (previous.registration_privacy_policy_version?.trim() || '1') &&
+      (previous.registration_privacy_policy_content.trim() !== systemConfig.value.registration_privacy_policy_content.trim() ||
+        previous.registration_privacy_policy_format !== systemConfig.value.registration_privacy_policy_format)) {
+      error(translate('site.privacy.updateVersion'))
+      return
+    }
+    systemConfig.value.registration_privacy_policy_version = version
     basicConfigLoading.value = true
     try {
       const configItems = [
@@ -426,24 +440,14 @@ export function useSystemConfig() {
           description: 'Cloudflare Turnstile 允许的 hostname 列表',
         },
         {
-          key: 'registration_privacy_policy_enabled',
-          value: systemConfig.value.registration_privacy_policy_enabled,
-          description: '注册隐私政策确认开关',
-        },
-        {
-          key: 'registration_privacy_policy_format',
-          value: systemConfig.value.registration_privacy_policy_format,
-          description: '注册隐私政策内容格式',
-        },
-        {
-          key: 'registration_privacy_policy_content',
-          value: systemConfig.value.registration_privacy_policy_content,
-          description: '注册隐私政策内容',
-        },
-        {
-          key: 'registration_privacy_policy_version',
-          value: systemConfig.value.registration_privacy_policy_version,
-          description: '注册隐私政策版本',
+          key: 'registration_privacy_policy',
+          value: {
+            enabled: systemConfig.value.registration_privacy_policy_enabled,
+            format: systemConfig.value.registration_privacy_policy_format,
+            content: systemConfig.value.registration_privacy_policy_content,
+            version,
+          },
+          description: '注册隐私政策',
         },
         {
           key: 'auto_delete_expired_keys',

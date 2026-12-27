@@ -42,6 +42,52 @@ use crate::handlers::admin::SystemExportMode;
 static SYSTEM_UPDATE_TEST_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
+async fn privacy_policy_save_publishes_one_version_and_rejects_same_version_edits() {
+    let state = AppState::new().unwrap().with_data_state_for_tests(
+        GatewayDataState::disabled().with_system_config_values_for_tests([]),
+    );
+    let (url, handle) = start_server(build_router_with_state(state)).await;
+    let client = reqwest::Client::new();
+    let save = |version: &str, content: &str| {
+        client
+            .put(format!(
+                "{url}/api/admin/system/configs/registration_privacy_policy"
+            ))
+            .header(GATEWAY_HEADER, "rust-phase3b")
+            .header(TRUSTED_ADMIN_USER_ID_HEADER, "admin-user-123")
+            .header(TRUSTED_ADMIN_USER_ROLE_HEADER, "admin")
+            .header(TRUSTED_ADMIN_SESSION_ID_HEADER, "session-123")
+            .json(&json!({"value": {
+                "enabled": true, "format": "markdown", "content": content, "version": version
+            }}))
+            .send()
+    };
+    let read = || {
+        client
+            .get(format!("{url}/api/auth/registration-settings"))
+            .send()
+    };
+    assert_eq!(save("v1", "one").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        save("v1", "two").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let settings: serde_json::Value = read().await.unwrap().json().await.unwrap();
+    assert_eq!(settings["privacy_policy"]["content"], "one");
+    assert_eq!(save("v2", "two").await.unwrap().status(), StatusCode::OK);
+    let response = read().await.unwrap();
+    assert_eq!(response.headers()[http::header::CACHE_CONTROL], "no-store");
+    let settings: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(
+        settings["privacy_policy"],
+        json!({
+            "enabled": true, "format": "markdown", "content": "two", "version": "v2"
+        })
+    );
+    handle.abort();
+}
+
+#[tokio::test]
 async fn referral_settings_validate_email_dependency_for_batch_single_and_module_writes() {
     let state = AppState::new().expect("state").with_data_state_for_tests(
         GatewayDataState::disabled().with_system_config_values_for_tests(vec![
