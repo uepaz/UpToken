@@ -2735,6 +2735,21 @@ fn validate_model_directives_config_value(value: &Value) -> Result<(), ()> {
     Ok(())
 }
 
+fn normalize_privacy_policy_version(
+    version: &str,
+) -> Result<String, (http::StatusCode, serde_json::Value)> {
+    let version = version.trim();
+    if version.chars().count()
+        > aether_data_contracts::repository::users::PRIVACY_POLICY_VERSION_LIMIT
+    {
+        return Err((
+            http::StatusCode::BAD_REQUEST,
+            json!({ "detail": "隐私政策版本不能超过 64 个字符" }),
+        ));
+    }
+    Ok(if version.is_empty() { "1" } else { version }.to_owned())
+}
+
 pub fn parse_admin_system_config_update(
     requested_key: &str,
     request_body: &[u8],
@@ -2763,6 +2778,39 @@ pub fn parse_admin_system_config_update(
             ));
         }
     };
+
+    if normalized_key == "registration_privacy_policy" {
+        let mut policy = serde_json::from_value::<
+            aether_data_contracts::repository::users::RegistrationPrivacyPolicy,
+        >(value)
+        .map_err(|_| {
+            (
+                http::StatusCode::BAD_REQUEST,
+                json!({ "detail": "隐私政策配置无效" }),
+            )
+        })?;
+        if !matches!(policy.format.as_str(), "html" | "markdown") {
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                json!({ "detail": "隐私政策格式无效" }),
+            ));
+        }
+        policy.version = normalize_privacy_policy_version(&policy.version)?;
+        value = json!(policy);
+    }
+    if normalized_key == "registration_privacy_policy_version" {
+        let version = match &value {
+            serde_json::Value::String(version) => version.as_str(),
+            serde_json::Value::Null => "1",
+            _ => {
+                return Err((
+                    http::StatusCode::BAD_REQUEST,
+                    json!({ "detail": "隐私政策版本无效" }),
+                ))
+            }
+        };
+        value = json!(normalize_privacy_policy_version(version)?);
+    }
 
     if normalized_key == "password_policy_level" {
         match value.as_str().map(str::trim) {
@@ -4367,6 +4415,28 @@ mod tests {
             normalize_admin_system_config_key("MODULE.BARK_PUSH.DEVICE_KEY"),
             "module.bark_push.device_key"
         );
+    }
+
+    #[test]
+    fn privacy_policy_version_limit_counts_characters_for_both_save_paths() {
+        for size in [64, 65] {
+            let version = "版".repeat(size);
+            for (key, value) in [
+                ("registration_privacy_policy_version", json!(version)),
+                (
+                    "registration_privacy_policy",
+                    json!({
+                        "enabled": true, "format": "html", "content": "policy", "version": version,
+                    }),
+                ),
+            ] {
+                let body = serde_json::to_vec(&json!({ "value": value })).unwrap();
+                assert_eq!(
+                    parse_admin_system_config_update(key, &body).is_ok(),
+                    size == 64
+                );
+            }
+        }
     }
 
     #[test]

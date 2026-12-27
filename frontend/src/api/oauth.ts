@@ -81,12 +81,21 @@ export interface OAuthProviderTestRequest {
   authorization_url_override?: string | null
   token_url_override?: string | null
   redirect_uri: string
+  extra_config?: Record<string, unknown> | null
 }
 
 export const oauthApi = {
   async getProviders(): Promise<OAuthProviderInfo[]> {
     const response = await apiClient.get<OAuthProvidersResponse>('/api/oauth/providers')
     return response.data.providers || []
+  },
+
+  async createRegistrationAuthorization(providerType: string, privacyPolicyVersion: string): Promise<string> {
+    const response = await apiClient.post<{ authorize_url: string }>(
+      `/api/oauth/${encodeURIComponent(providerType)}/authorize`,
+      { privacy_policy_version: privacyPolicyVersion },
+    )
+    return response.data.authorize_url
   },
 
   async getBindableProviders(): Promise<OAuthProviderInfo[]> {

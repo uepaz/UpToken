@@ -490,6 +490,11 @@ pub(crate) fn public_support_local_requires_buffered_body(
                 return false;
             }
 
+            if decision.route_family.as_deref() == Some("oauth") {
+                return request_context.request_method == http::Method::POST
+                    && decision.route_kind.as_deref() == Some("authorize");
+            }
+
             matches!(
                 (
                     decision.route_family.as_deref(),

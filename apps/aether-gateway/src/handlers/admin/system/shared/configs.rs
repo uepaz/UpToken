@@ -160,6 +160,27 @@ pub(crate) async fn apply_admin_system_config_update(
     let normalized_key = update.normalized_key;
     let description = update.description;
 
+    if normalized_key == "registration_privacy_policy" {
+        let policy = serde_json::from_value(value.clone())
+            .map_err(|err| GatewayError::Internal(err.to_string()))?;
+        match state.app().save_registration_privacy_policy(&policy).await {
+            Ok(()) => {}
+            Err(aether_data::DataLayerError::InvalidInput(detail)) => {
+                return Ok(Err((
+                    http::StatusCode::BAD_REQUEST,
+                    json!({ "detail": detail }),
+                )));
+            }
+            Err(err) => return Err(GatewayError::Internal(err.to_string())),
+        }
+        return Ok(Ok(build_admin_system_config_updated_payload(
+            normalized_key,
+            value,
+            description,
+            Some(chrono::Utc::now().timestamp().max(0) as u64),
+        )));
+    }
+
     if crate::AppState::is_referral_settings_key(&normalized_key) {
         state
             .app()

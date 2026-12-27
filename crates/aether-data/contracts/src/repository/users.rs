@@ -9,6 +9,96 @@ fn redacted_optional_secret<T>(value: &Option<T>) -> Option<&'static str> {
 pub const LAST_ACTIVE_ADMIN_UPDATE_DENIED: &str = "last_active_admin_update_denied";
 pub const LAST_ACTIVE_ADMIN_DELETE_DENIED: &str = "last_active_admin_delete_denied";
 
+pub const PRIVACY_POLICY_REQUIRED: &str = "privacy_policy_required";
+pub const PRIVACY_POLICY_VERSION_LIMIT: usize = 64;
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistrationPrivacyPolicy {
+    pub enabled: bool,
+    pub version: String,
+    pub format: String,
+    pub content: String,
+}
+
+impl RegistrationPrivacyPolicy {
+    pub const KEYS: [&'static str; 4] = [
+        "registration_privacy_policy_enabled",
+        "registration_privacy_policy_version",
+        "registration_privacy_policy_format",
+        "registration_privacy_policy_content",
+    ];
+
+    pub fn from_config<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Self {
+        let [enabled, version, format, content] = Self::KEYS;
+        let enabled = match get(enabled) {
+            Some(Value::Bool(value)) => *value,
+            Some(Value::Number(value)) => value.as_i64().is_some_and(|n| n != 0),
+            Some(Value::String(value)) => matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on"
+            ),
+            _ => false,
+        };
+        let string = |key| {
+            get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        Self {
+            enabled,
+            version: string(version).unwrap_or("1").to_owned(),
+            format: string(format)
+                .filter(|s| *s == "html")
+                .unwrap_or("markdown")
+                .to_owned(),
+            content: string(content).unwrap_or_default().to_owned(),
+        }
+    }
+
+    pub fn config_values(&self) -> [(&'static str, Value); 4] {
+        let [enabled, version, format, content] = Self::KEYS;
+        [
+            (enabled, Value::Bool(self.enabled)),
+            (version, Value::String(self.version.clone())),
+            (format, Value::String(self.format.clone())),
+            (content, Value::String(self.content.clone())),
+        ]
+    }
+
+    pub fn validate_update(&self, next: &Self) -> Result<(), crate::DataLayerError> {
+        if self.enabled
+            && self.version == next.version
+            && (self.content != next.content.trim() || self.format != next.format)
+        {
+            return Err(crate::DataLayerError::InvalidInput(
+                "修改已启用的隐私政策正文或格式时，请同时更新版本号".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn version_too_long(&self) -> bool {
+        self.version.chars().count() > PRIVACY_POLICY_VERSION_LIMIT
+    }
+
+    pub fn accepted_version(
+        &self,
+        accepted: Option<&str>,
+    ) -> Result<Option<&str>, crate::DataLayerError> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        if accepted != Some(self.version.as_str()) || self.version_too_long() {
+            return Err(crate::DataLayerError::InvalidInput(
+                PRIVACY_POLICY_REQUIRED.into(),
+            ));
+        }
+        Ok(Some(&self.version))
+    }
+}
+
 pub fn is_last_active_admin_update_denied(error: &crate::DataLayerError) -> bool {
     matches!(error, crate::DataLayerError::InvalidInput(message) if message == LAST_ACTIVE_ADMIN_UPDATE_DENIED)
 }
@@ -1181,6 +1271,7 @@ pub trait UserReadRepository: Send + Sync {
         email_verified: bool,
         username: String,
         created_at: DateTime<Utc>,
+        privacy_policy_version: Option<&str>,
     ) -> Result<Option<StoredUserAuthRecord>, crate::DataLayerError>;
 
     async fn find_oauth_link_owner(

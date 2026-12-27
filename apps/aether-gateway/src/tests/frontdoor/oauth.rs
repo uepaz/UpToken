@@ -6,8 +6,10 @@ use aether_data::repository::oauth_providers::{
     InMemoryOAuthProviderRepository, StoredOAuthProviderConfig,
 };
 use aether_data::repository::users::{
-    InMemoryUserReadRepository, StoredUserAuthRecord, StoredUserSessionRecord,
+    InMemoryUserReadRepository, StoredUserAuthRecord, StoredUserSessionRecord, UserReadRepository,
 };
+use aether_data::repository::wallet::InMemoryWalletRepository;
+use aether_oauth::identity::IdentityClaims;
 use aether_runtime_state::{MemoryRuntimeStateConfig, RuntimeState};
 use base64::Engine as _;
 use hmac::Mac as _;
@@ -56,6 +58,177 @@ fn cookie_pair_from_set_cookie(set_cookie: &str) -> String {
         .next()
         .expect("Set-Cookie should include a cookie pair")
         .to_string()
+}
+
+#[tokio::test]
+async fn oauth_authorize_records_consent_only_from_the_json_registration_request() {
+    let repository = Arc::new(InMemoryOAuthProviderRepository::seed(vec![
+        sample_identity_oauth_provider("linuxdo"),
+    ]));
+    let data = crate::data::GatewayDataState::with_oauth_provider_repository_for_tests(repository)
+        .with_system_config_values_for_tests([
+            ("module.oauth.enabled".to_string(), serde_json::json!(true)),
+            (
+                "registration_privacy_policy_enabled".to_string(),
+                serde_json::json!(true),
+            ),
+            (
+                "registration_privacy_policy_version".to_string(),
+                serde_json::json!("v2"),
+            ),
+        ]);
+    let state = AppState::new()
+        .expect("gateway should build")
+        .with_data_state_for_tests(data)
+        .with_runtime_state(Arc::new(RuntimeState::memory(
+            MemoryRuntimeStateConfig::default(),
+        )));
+    let (gateway_url, gateway_handle) = start_server(build_router_with_state(state.clone())).await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("client should build");
+    let authorize_url = format!("{gateway_url}/api/oauth/linuxdo/authorize");
+
+    let login = client
+        .get(&authorize_url)
+        .query(&[("privacy_policy_version", "v2")])
+        .header("x-client-device-id", "device-123")
+        .send()
+        .await
+        .expect("login request should succeed");
+    assert_eq!(login.status(), StatusCode::FOUND);
+    let nonce = oauth_state_from_authorize_location(
+        login.headers()[http::header::LOCATION].to_str().unwrap(),
+    );
+    let login_state = crate::oauth::load_identity_oauth_state(&state, &nonce)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(login_state.privacy_policy_version, None);
+
+    let obsolete = client
+        .post(&authorize_url)
+        .header("x-client-device-id", "device-123")
+        .json(&serde_json::json!({ "privacy_policy_version": "v1" }))
+        .send()
+        .await
+        .expect("registration request should succeed");
+    assert_eq!(obsolete.status(), StatusCode::BAD_REQUEST);
+    assert!(!obsolete.headers().contains_key(http::header::SET_COOKIE));
+    assert_eq!(
+        obsolete.json::<serde_json::Value>().await.unwrap()["code"],
+        "privacy_policy_required"
+    );
+
+    let accepted = client
+        .post(&authorize_url)
+        .header("x-client-device-id", "device-123")
+        .json(&serde_json::json!({ "privacy_policy_version": "v2" }))
+        .send()
+        .await
+        .expect("registration request should succeed");
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(accepted.headers()[http::header::CACHE_CONTROL], "no-store");
+    assert!(accepted.headers().contains_key(http::header::SET_COOKIE));
+    let payload: serde_json::Value = accepted
+        .json()
+        .await
+        .expect("authorize response should be JSON");
+    let nonce = oauth_state_from_authorize_location(payload["authorize_url"].as_str().unwrap());
+    let registration_state = crate::oauth::load_identity_oauth_state(&state, &nonce)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        registration_state.privacy_policy_version.as_deref(),
+        Some("v2")
+    );
+
+    let oversized = "版".repeat(65);
+    state
+        .upsert_system_config_json_value(
+            "registration_privacy_policy_version",
+            &serde_json::json!(oversized),
+            None,
+        )
+        .await
+        .unwrap();
+    let rejected = client
+        .post(&authorize_url)
+        .header("x-client-device-id", "device-123")
+        .json(&serde_json::json!({ "privacy_policy_version": oversized }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!rejected.headers().contains_key(http::header::SET_COOKIE));
+
+    gateway_handle.abort();
+}
+
+#[tokio::test]
+async fn oauth_new_accounts_require_the_current_privacy_policy_but_linked_accounts_can_log_in() {
+    let users = Arc::new(InMemoryUserReadRepository::default());
+    let providers = Arc::new(InMemoryOAuthProviderRepository::seed(vec![
+        sample_identity_oauth_provider("linuxdo"),
+    ]));
+    let data = crate::data::GatewayDataState::with_user_and_wallet_for_tests(
+        users.clone(),
+        Arc::new(InMemoryWalletRepository::default()),
+    )
+    .attach_oauth_provider_repository_for_tests(providers)
+    .with_system_config_values_for_tests([
+        ("enable_registration".to_string(), serde_json::json!(true)),
+        (
+            "registration_privacy_policy_enabled".to_string(),
+            serde_json::json!(true),
+        ),
+        (
+            "registration_privacy_policy_version".to_string(),
+            serde_json::json!("v2"),
+        ),
+    ]);
+    let state = AppState::new()
+        .expect("gateway should build")
+        .with_data_state_for_tests(data);
+    let claims = IdentityClaims {
+        provider_type: "linuxdo".to_string(),
+        subject: "new-policy-user".to_string(),
+        email: Some("new-policy-user@example.com".to_string()),
+        email_verified: true,
+        username: Some("new-policy-user".to_string()),
+        display_name: None,
+        raw: serde_json::Value::Null,
+    };
+
+    for version in [None, Some("v1")] {
+        let error = crate::oauth::resolve_identity_oauth_login_user(&state, &claims, version)
+            .await
+            .expect_err("new user must accept the latest policy");
+        assert_eq!(error.code(), "privacy_policy_required");
+        assert!(users
+            .find_active_user_auth_by_email_ci("new-policy-user@example.com")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    let registered = crate::oauth::resolve_identity_oauth_login_user(&state, &claims, Some("v2"))
+        .await
+        .expect("valid consent should allow registration");
+    state
+        .upsert_system_config_json_value(
+            "registration_privacy_policy_version",
+            &serde_json::json!("v3"),
+            None,
+        )
+        .await
+        .expect("policy version should update");
+    let linked = crate::oauth::resolve_identity_oauth_login_user(&state, &claims, None)
+        .await
+        .expect("linked user should still log in after a policy update");
+    assert_eq!(linked.id, registered.id);
 }
 
 fn build_oauth_test_access_token(

@@ -161,26 +161,6 @@ pub(crate) fn validate_auth_register_password(password: &str, policy: &str) -> R
     Ok(())
 }
 
-struct RegistrationPrivacyPolicySettings {
-    enabled: bool,
-    version: String,
-}
-
-async fn read_registration_privacy_policy_settings(
-    state: &AppState,
-) -> Result<RegistrationPrivacyPolicySettings, GatewayError> {
-    let enabled = state
-        .read_system_config_json_value("registration_privacy_policy_enabled")
-        .await?;
-    let version = state
-        .read_system_config_json_value("registration_privacy_policy_version")
-        .await?;
-    Ok(RegistrationPrivacyPolicySettings {
-        enabled: system_config_bool(enabled.as_ref(), false),
-        version: system_config_string(version.as_ref()).unwrap_or_else(|| "1".to_string()),
-    })
-}
-
 pub(crate) async fn auth_password_policy_level(state: &AppState) -> Result<String, GatewayError> {
     let config = state
         .read_system_config_json_value("password_policy_level")
@@ -463,7 +443,7 @@ pub(super) async fn handle_auth_register(
     if !enable_registration {
         return build_auth_error_response(http::StatusCode::FORBIDDEN, "系统暂不开放注册", false);
     }
-    let privacy_policy = match read_registration_privacy_policy_settings(state).await {
+    let privacy_policy = match state.registration_privacy_policy().await {
         Ok(value) => value,
         Err(err) => {
             return build_auth_internal_error_response(
@@ -480,12 +460,12 @@ pub(super) async fn handle_auth_register(
             .as_deref()
             .map(str::trim)
             .unwrap_or_default();
-        if !accepted || accepted_version != privacy_policy.version {
-            return build_auth_error_response(
-                http::StatusCode::BAD_REQUEST,
-                "请先阅读并同意当前版本的隐私政策",
-                false,
-            );
+        if !accepted
+            || privacy_policy
+                .accepted_version(Some(accepted_version))
+                .is_err()
+        {
+            return super::privacy_policy_error_response(&privacy_policy);
         }
     }
 

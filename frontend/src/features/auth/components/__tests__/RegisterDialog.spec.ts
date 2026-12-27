@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 
 import RegisterDialog from '../RegisterDialog.vue'
 
@@ -51,10 +52,13 @@ vi.mock('@/components/ui', async () => {
   return {
     Dialog: defineComponent({
       name: 'DialogStub',
-      props: { open: { type: Boolean, default: false } },
-      emits: ['update:open'],
+      props: {
+        open: { type: Boolean, default: false },
+        modelValue: { type: Boolean, default: false },
+      },
+      emits: ['update:open', 'update:modelValue'],
       setup(props, { slots }) {
-        return () => props.open
+        return () => (props.open || props.modelValue)
           ? h('div', [slots.default?.(), slots.footer?.()])
           : null
       },
@@ -96,9 +100,12 @@ vi.mock('@/components/ui/input.vue', async () => {
         id: { type: String, default: undefined },
       },
       emits: ['update:modelValue'],
-      setup(props, { attrs, emit }) {
+      setup(props, { attrs, emit, expose }) {
+        const inputRef = ref<HTMLInputElement | null>(null)
+        expose({ inputRef })
         return () => h('input', {
           ...attrs,
+          ref: inputRef,
           id: props.id,
           type: props.type,
           disabled: props.disabled,
@@ -136,6 +143,10 @@ function mountRegisterDialog(props: Record<string, unknown> = {}) {
     'onUpdate:open': vi.fn(),
     ...props,
   })
+  app.use(createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/privacy-policy', component: { render: () => null } }],
+  }))
   app.mount(root)
   mountedApps.push({ app, root })
   return root
@@ -180,6 +191,33 @@ afterEach(() => {
 })
 
 describe('RegisterDialog Turnstile verification flow', () => {
+  it('requires privacy confirmation before emitting the OAuth provider and the accepted version', async () => {
+    const startOAuth = vi.fn()
+    const root = mountRegisterDialog({
+      oauthProviders: [{ provider_type: 'custom_google', display_name: 'Google' }],
+      privacyPolicy: { enabled: true, format: 'markdown', content: 'Privacy policy text', version: 'v2' },
+      onOauthLogin: startOAuth,
+    })
+    await settle()
+    const clickButton = (text: string) => {
+      Array.from(root.querySelectorAll('button'))
+        .find((button) => button.textContent?.trim() === text)!.click()
+    }
+
+    clickButton('使用 Google 快速注册')
+    await settle()
+    expect(root.textContent).toContain('Privacy policy text')
+    expect(startOAuth).not.toHaveBeenCalled()
+    clickButton('取消')
+    await settle()
+    expect(startOAuth).not.toHaveBeenCalled()
+
+    clickButton('使用 Google 快速注册')
+    await settle()
+    clickButton('同意并继续')
+    await settle()
+    expect(startOAuth).toHaveBeenCalledExactlyOnceWith('custom_google', 'v2')
+  })
   it('shows Turnstile before sending code and includes the token in the request', async () => {
     const root = mountRegisterDialog()
     await settle()
@@ -209,6 +247,18 @@ describe('RegisterDialog Turnstile verification flow', () => {
       'alice@example.com',
       'turnstile-token-123'
     )
+    authApiMocks.verifyEmail.mockResolvedValue({ success: true })
+    const digits = root.querySelectorAll<HTMLInputElement>('input[inputmode="numeric"]')
+    expect(digits).toHaveLength(6)
+    digits.forEach((digit, index) => {
+      digit.value = String(index + 1)
+      digit.dispatchEvent(new Event('input'))
+    })
+    await settle()
+    expect(document.activeElement).toBe(root.querySelector('#reg-uname'))
+    sendButton.click()
+    await settle()
+    expect(document.activeElement).toBe(emailInput)
   })
 })
 

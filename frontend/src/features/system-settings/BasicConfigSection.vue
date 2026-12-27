@@ -372,6 +372,7 @@
           > {{ t('ui.privacyPolicyVersion') }} </Label>
           <Input
             id="privacy-policy-version"
+            maxlength="64"
             :model-value="registrationPrivacyPolicyVersion"
             type="text"
             placeholder="2026-05-16"

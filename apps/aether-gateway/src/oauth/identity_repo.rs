@@ -50,6 +50,7 @@ pub(crate) struct IdentityOAuthLinkSummary {
 pub(crate) enum IdentityOAuthAccountError {
     ProviderUnavailable,
     RegistrationDisabled,
+    PrivacyPolicyRequired,
     EmailExistsLocal,
     EmailIsLdap,
     EmailIsOauth,
@@ -66,6 +67,7 @@ impl IdentityOAuthAccountError {
         match self {
             Self::ProviderUnavailable | Self::Storage(_) => "provider_unavailable",
             Self::RegistrationDisabled => "registration_disabled",
+            Self::PrivacyPolicyRequired => "privacy_policy_required",
             Self::EmailExistsLocal => "email_exists_local",
             Self::EmailIsLdap => "email_is_ldap",
             Self::EmailIsOauth => "email_is_oauth",
@@ -176,6 +178,7 @@ pub(crate) async fn list_bindable_identity_oauth_providers(
 pub(crate) async fn resolve_identity_oauth_login_user(
     state: &AppState,
     claims: &IdentityClaims,
+    accepted_privacy_policy_version: Option<&str>,
 ) -> Result<StoredUserAuthRecord, IdentityOAuthAccountError> {
     let _mutation_guard = lock_identity_oauth_mutation().await;
     let now = Utc::now();
@@ -250,7 +253,13 @@ pub(crate) async fn resolve_identity_oauth_login_user(
     let email_verified = email.is_some() && claims.email_verified;
     let user = state
         .data
-        .create_oauth_auth_user(email, email_verified, username, now)
+        .create_oauth_auth_user(
+            email,
+            email_verified,
+            username,
+            now,
+            accepted_privacy_policy_version,
+        )
         .await
         .map_err(repo_data_error)?
         .ok_or_else(|| IdentityOAuthAccountError::Storage("oauth user not created".to_string()))?;
@@ -613,7 +622,14 @@ fn system_config_f64(value: &Value, default: f64) -> f64 {
 }
 
 fn repo_data_error(error: aether_data::DataLayerError) -> IdentityOAuthAccountError {
-    IdentityOAuthAccountError::Storage(error.to_string())
+    match error {
+        aether_data::DataLayerError::InvalidInput(code)
+            if code == aether_data_contracts::repository::users::PRIVACY_POLICY_REQUIRED =>
+        {
+            IdentityOAuthAccountError::PrivacyPolicyRequired
+        }
+        other => IdentityOAuthAccountError::Storage(other.to_string()),
+    }
 }
 
 fn data_gateway_error(error: aether_data::DataLayerError) -> GatewayError {

@@ -296,7 +296,9 @@ async fn build_local_public_support_response(
             && request_context.request_path == "/api/auth/registration-settings"
         {
             let payload = build_auth_registration_settings_payload(state).await.ok()?;
-            return Some(Json(payload).into_response());
+            return Some(mark_sensitive_response_no_store(
+                Json(payload).into_response(),
+            ));
         }
 
         if decision.route_kind.as_deref() == Some("settings")

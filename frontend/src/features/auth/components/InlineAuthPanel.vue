@@ -147,10 +147,6 @@
         :data-oauth-count="oauthProviders.length"
         @submit.prevent="handleLogin"
       >
-        <p class="auth-desc">
-          {{ t('auth.login.title', { siteName: siteName || 'UpToken' }) }}
-        </p>
-
         <!-- Demo Mode Quick Fill -->
         <div
           v-if="isDemo"
@@ -204,7 +200,9 @@
               <!-- eslint-enable vue/no-v-html -->
               <span class="truncate">
                 {{ oauthProviders.length === 1
-                  ? t('auth.login.oauthWithProvider', { provider: p.display_name })
+                  ? (allowRegistration
+                    ? t('auth.login.oauthContinueWithProvider', { provider: p.display_name })
+                    : t('auth.login.oauthWithProvider', { provider: p.display_name }))
                   : p.display_name }}
               </span>
             </button>
@@ -322,255 +320,346 @@
         class="form-pane register-pane"
         autocomplete="off"
         data-form-type="other"
-        @submit.prevent="handleRegisterSubmit"
+        :data-oauth-count="oauthProviders.length"
+        @submit.prevent="isRegisterStep1 ? handleCodeComplete() : handleRegisterSubmit()"
       >
-        <p class="auth-desc">
-          {{ emailConfigured ? t('auth.register.fillEmailInfo') : t('auth.register.fillBasicInfo') }}
-        </p>
-
-        <!-- Email (only when email service is configured) -->
         <div
-          v-if="emailConfigured"
-          class="field"
+          v-if="oauthProviders.length > 0 && !emailVerified"
+          class="oauth-section"
         >
-          <div class="field-head">
-            <label for="home-reg-email">
-              {{ t('auth.register.email') }}
-              <span
-                v-if="requireEmailVerification"
-                class="required-mark"
-              >*</span>
-            </label>
-            <span
-              v-if="!requireEmailVerification"
-              class="field-hint-tag"
-            >{{ t('auth.register.optional') }}</span>
-          </div>
-          <div class="input-row">
-            <input
-              id="home-reg-email"
-              v-model="regForm.email"
-              type="email"
-              placeholder="hello@example.com"
-              :required="requireEmailVerification"
-              :disabled="regLoading || emailVerified"
-              autocomplete="off"
-              class="editorial-input"
-            >
+          <div
+            class="oauth-grid"
+            :data-cols="Math.min(oauthProviders.length, 3)"
+          >
             <button
-              v-if="requireEmailVerification"
+              v-for="p in oauthProviders"
+              :key="p.provider_type"
               type="button"
-              class="send-code-btn"
-              :disabled="isSendingCode || !canSendCode || emailVerified"
-              @click="handleSendCode"
+              class="oauth-btn"
+              :title="p.display_name"
+              :aria-disabled="oauthRegistrationPending"
+              @click="handleOAuthRegistration(p.provider_type)"
             >
-              {{ sendCodeButtonText }}
+              <!-- eslint-disable vue/no-v-html -->
+              <span
+                class="oauth-icon"
+                v-html="getOAuthIcon(p.provider_type, p.icon_url)"
+              />
+              <!-- eslint-enable vue/no-v-html -->
+              <span class="truncate">
+                {{ oauthProviders.length === 1
+                  ? t('auth.register.oauthWithProvider', { provider: p.display_name })
+                  : p.display_name }}
+              </span>
             </button>
           </div>
-        </div>
-
-        <!-- Turnstile -->
-        <div
-          v-if="turnstileRequired"
-          class="field"
-        >
-          <div class="field-head">
-            <label>{{ t('auth.register.turnstile') }} <span class="required-mark">*</span></label>
-          </div>
-          <TurnstileWidget
-            ref="turnstileWidgetRef"
-            v-model="turnstileToken"
-            :site-key="turnstileSiteKey"
-            :action="currentTurnstileAction"
-            :disabled="regLoading || isSendingCode"
-            @error="handleTurnstileError"
-          />
-        </div>
-
-        <!-- 6-Digit Email Verification Code -->
-        <div
-          v-if="emailConfigured && requireEmailVerification"
-          class="field"
-        >
-          <div class="field-head">
-            <label>{{ t('auth.register.verificationCode') }} <span class="required-mark">*</span></label>
-            <span
-              v-if="emailVerified"
-              class="verified-tag"
-            >{{ t('auth.register.verified') }}</span>
-          </div>
-          <div class="code-digits-row">
-            <input
-              v-for="(_, index) in 6"
-              :key="index"
-              :ref="(el) => setCodeInputRef(index, el as HTMLInputElement)"
-              v-model="codeDigits[index]"
-              type="text"
-              inputmode="numeric"
-              maxlength="1"
-              autocomplete="off"
-              data-form-type="other"
-              class="code-digit-input"
-              :class="{ 'is-error': verificationError }"
-              :disabled="emailVerified || isSendingCode"
-              @input="handleCodeInput(index, $event)"
-              @keydown="handleCodeKeyDown(index, $event)"
-              @paste="handleCodePaste"
-            >
+          <div class="divider-row">
+            {{ emailConfigured ? t('auth.register.orUseEmail') : t('auth.register.orUseUsername') }}
           </div>
         </div>
 
-        <!-- Username -->
-        <div class="field">
-          <div class="field-head">
-            <label for="home-reg-username">
-              {{ t('auth.register.username') }} <span class="required-mark">*</span>
-            </label>
-          </div>
-          <input
-            id="home-reg-username"
-            v-model="regForm.username"
-            type="text"
-            :placeholder="t('auth.register.usernamePlaceholder')"
-            required
-            autocomplete="off"
-            :disabled="regLoading"
-            class="editorial-input"
-            :class="{ 'is-error': !!usernameError }"
-          >
-          <p
-            v-if="usernameError"
-            class="field-error"
-          >
-            {{ usernameError }}
-          </p>
-        </div>
-
-        <!-- Password -->
-        <div class="field">
-          <div class="field-head">
-            <label :for="`home-reg-pwd-${formNonce}`">
-              {{ t('auth.register.password') }} <span class="required-mark">*</span>
-            </label>
-          </div>
-          <input
-            :id="`home-reg-pwd-${formNonce}`"
-            v-model="regForm.password"
-            type="password"
-            autocomplete="new-password"
-            :name="`pwd-${formNonce}`"
-            :placeholder="getPasswordPolicyPlaceholder(passwordPolicyLevel)"
-            required
-            :disabled="regLoading"
-            class="editorial-input"
-            :class="{ 'is-error': !!passwordError }"
-          >
-          <p
-            v-if="passwordError"
-            class="field-error"
-          >
-            {{ passwordError }}
-          </p>
-          <p
-            v-else
-            class="field-hint"
-          >
-            {{ passwordHint }}
-          </p>
-        </div>
-
-        <!-- Confirm Password -->
-        <div class="field">
-          <div class="field-head">
-            <label :for="`home-reg-pwd2-${formNonce}`">
-              {{ t('auth.register.confirmPassword') }} <span class="required-mark">*</span>
-            </label>
-          </div>
-          <input
-            :id="`home-reg-pwd2-${formNonce}`"
-            v-model="regForm.confirmPassword"
-            type="password"
-            autocomplete="new-password"
-            :name="`pwd-confirm-${formNonce}`"
-            :placeholder="t('auth.register.confirmPasswordPlaceholder')"
-            required
-            :disabled="regLoading"
-            class="editorial-input"
-            :class="{ 'is-error': !!(regForm.confirmPassword && regForm.password !== regForm.confirmPassword) }"
-          >
-          <p
-            v-if="regForm.confirmPassword && regForm.password !== regForm.confirmPassword"
-            class="field-error"
-          >
-            {{ t('auth.register.passwordMismatch') }}
-          </p>
-        </div>
-
-        <!-- Invite Code -->
-        <div class="field">
-          <div class="field-head">
-            <label for="home-reg-invite">{{ t('auth.register.inviteCodeLabel') }}</label>
-            <span class="field-hint-tag">{{ t('auth.register.optional') }}</span>
-          </div>
-          <input
-            id="home-reg-invite"
-            :value="inviteCode"
-            type="text"
-            :placeholder="t('auth.register.inviteCodePlaceholder')"
-            :disabled="regLoading"
-            autocomplete="off"
-            class="editorial-input"
-            :class="{ 'is-error': !!inviteCodeError }"
-            @input="updateInviteCode(($event.target as HTMLInputElement).value)"
-            @blur="!regLoading && validateInviteCode()"
-          >
-          <p
-            v-if="inviteCodeError"
-            class="field-error"
-            role="alert"
-          >
-            {{ inviteCodeError }}
-          </p>
-        </div>
-
-        <!-- Privacy Policy -->
-        <div
-          v-if="privacyPolicyEnabled"
-          class="privacy-box"
-        >
-          <label class="privacy-label">
-            <Checkbox
-              :checked="privacyAccepted"
-              class="mt-0.5 shrink-0"
-              @update:checked="privacyAccepted = !!$event"
-            />
-            <span class="leading-5">
-              {{ t('auth.register.privacyPrefix') }}
+        <!-- STEP 1: Email Verification (when email verification is required) -->
+        <template v-if="isRegisterStep1">
+          <div class="field">
+            <div class="field-head">
+              <label for="home-reg-email">
+                {{ t('auth.register.email') }}
+                <span class="required-mark">*</span>
+              </label>
+            </div>
+            <div class="input-row">
+              <input
+                id="home-reg-email"
+                ref="registrationEmail"
+                v-model="regForm.email"
+                type="email"
+                placeholder="hello@example.com"
+                required
+                :disabled="regLoading || isSendingCode"
+                autocomplete="off"
+                class="editorial-input"
+              >
               <button
                 type="button"
-                class="text-action"
-                @click="privacyDialogOpen = true"
+                class="send-code-btn"
+                :disabled="regLoading || isSendingCode || !canSendCode"
+                @click="handleSendCode"
               >
-                {{ t('site.privacy.title') }}
+                {{ sendCodeButtonText }}
               </button>
-              <RouterLink
-                to="/privacy-policy"
-                target="_blank"
-                class="privacy-ext-link"
-              >
-                {{ t('auth.register.openInNewWindow') }}
-              </RouterLink>
-            </span>
-          </label>
-        </div>
+            </div>
+          </div>
 
-        <button
-          type="submit"
-          class="primary-btn"
-          :disabled="regLoading || !canSubmitRegister"
-        >
-          {{ regLoading ? regLoadingText : t('auth.register.submit') }}
-        </button>
+          <!-- Turnstile (send_verification_code action) -->
+          <div
+            v-if="turnstileRequired"
+            class="field"
+          >
+            <div class="field-head">
+              <label>{{ t('auth.register.turnstile') }} <span class="required-mark">*</span></label>
+            </div>
+            <TurnstileWidget
+              ref="turnstileWidgetRef"
+              v-model="turnstileToken"
+              :site-key="turnstileSiteKey"
+              :action="currentTurnstileAction"
+              :disabled="regLoading || isSendingCode"
+              @error="handleTurnstileError"
+            />
+          </div>
+
+          <!-- 6-Digit Email Verification Code -->
+          <div class="field">
+            <div class="field-head">
+              <label>{{ t('auth.register.verificationCode') }} <span class="required-mark">*</span></label>
+            </div>
+            <div class="code-digits-row">
+              <input
+                v-for="(_, index) in 6"
+                :key="index"
+                :ref="(el) => setCodeInputRef(index, el as HTMLInputElement)"
+                v-model="codeDigits[index]"
+                :aria-label="t('auth.register.verificationDigit', { index: index + 1 })"
+                type="text"
+                inputmode="numeric"
+                maxlength="1"
+                autocomplete="off"
+                data-form-type="other"
+                class="code-digit-input"
+                :class="{ 'is-error': verificationError }"
+                :disabled="regLoading || isSendingCode || !emailVerificationToken"
+                @input="handleCodeInput(index, $event)"
+                @keydown="handleCodeKeyDown(index, $event)"
+                @paste="handleCodePaste"
+              >
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            class="primary-btn"
+            :disabled="!canVerifyCode"
+          >
+            {{ regLoading ? regLoadingText : t('auth.register.nextStep') }}
+          </button>
+        </template>
+
+        <!-- STEP 2 (or direct registration when email verification is not required) -->
+        <template v-else>
+          <!-- Verified Email Chip (after Step 1) -->
+          <div
+            v-if="emailConfigured && requireEmailVerification"
+            class="verified-email-chip"
+          >
+            <span class="verified-email-meta">
+              <span
+                class="verified-check-dot"
+                aria-hidden="true"
+              >✓</span>
+              <span class="truncate">{{ regForm.email }}</span>
+            </span>
+            <button
+              type="button"
+              class="text-action shrink-0"
+              :disabled="regLoading"
+              @click="handleChangeVerifiedEmail"
+            >
+              {{ t('auth.register.changeEmail') }}
+            </button>
+          </div>
+
+          <!-- Direct registration header when email verification is disabled -->
+          <template v-else>
+            <div
+              v-if="emailConfigured"
+              class="field"
+            >
+              <div class="field-head">
+                <label for="home-reg-email">
+                  {{ t('auth.register.email') }}
+                </label>
+                <span class="field-hint-tag">{{ t('auth.register.optional') }}</span>
+              </div>
+              <input
+                id="home-reg-email"
+                v-model="regForm.email"
+                type="email"
+                placeholder="hello@example.com"
+                :disabled="regLoading"
+                autocomplete="off"
+                class="editorial-input"
+              >
+            </div>
+          </template>
+
+          <!-- Username -->
+          <div class="field">
+            <div class="field-head">
+              <label for="home-reg-username">
+                {{ t('auth.register.username') }} <span class="required-mark">*</span>
+              </label>
+            </div>
+            <input
+              id="home-reg-username"
+              ref="registrationUsername"
+              v-model="regForm.username"
+              type="text"
+              :placeholder="t('auth.register.usernamePlaceholder')"
+              required
+              autocomplete="off"
+              :disabled="regLoading"
+              class="editorial-input"
+              :class="{ 'is-error': !!usernameError }"
+            >
+            <p
+              v-if="usernameError"
+              class="field-error"
+            >
+              {{ usernameError }}
+            </p>
+          </div>
+
+          <!-- Password + Confirm Password (side-by-side on desktop) -->
+          <div class="field-two-col">
+            <div class="field">
+              <div class="field-head">
+                <label :for="`home-reg-pwd-${formNonce}`">
+                  {{ t('auth.register.password') }} <span class="required-mark">*</span>
+                </label>
+              </div>
+              <input
+                :id="`home-reg-pwd-${formNonce}`"
+                v-model="regForm.password"
+                type="password"
+                autocomplete="new-password"
+                :name="`pwd-${formNonce}`"
+                :placeholder="getPasswordPolicyPlaceholder(passwordPolicyLevel)"
+                required
+                :disabled="regLoading"
+                class="editorial-input"
+                :class="{ 'is-error': !!passwordError }"
+              >
+              <p
+                v-if="passwordError"
+                class="field-error"
+              >
+                {{ passwordError }}
+              </p>
+              <p
+                v-else-if="regForm.password"
+                class="field-hint"
+              >
+                {{ passwordHint }}
+              </p>
+            </div>
+
+            <div class="field">
+              <div class="field-head">
+                <label :for="`home-reg-pwd2-${formNonce}`">
+                  {{ t('auth.register.confirmPassword') }} <span class="required-mark">*</span>
+                </label>
+              </div>
+              <input
+                :id="`home-reg-pwd2-${formNonce}`"
+                v-model="regForm.confirmPassword"
+                type="password"
+                autocomplete="new-password"
+                :name="`pwd-confirm-${formNonce}`"
+                :placeholder="t('auth.register.confirmPasswordPlaceholder')"
+                required
+                :disabled="regLoading"
+                class="editorial-input"
+                :class="{ 'is-error': !!(regForm.confirmPassword && regForm.password !== regForm.confirmPassword) }"
+              >
+              <p
+                v-if="regForm.confirmPassword && regForm.password !== regForm.confirmPassword"
+                class="field-error"
+              >
+                {{ t('auth.register.passwordMismatch') }}
+              </p>
+            </div>
+          </div>
+
+          <!-- Collapsible Invite Code -->
+          <div
+            v-if="showInviteInput"
+            class="field"
+          >
+            <div class="field-head">
+              <label for="home-reg-invite">{{ t('auth.register.inviteCodeLabel') }}</label>
+              <button
+                v-if="!inviteCode"
+                type="button"
+                class="muted-action"
+                @click="showInviteInput = false"
+              >
+                {{ t('auth.register.collapseInviteCode') }}
+              </button>
+              <span
+                v-else
+                class="field-hint-tag"
+              >{{ t('auth.register.optional') }}</span>
+            </div>
+            <input
+              id="home-reg-invite"
+              :value="inviteCode"
+              type="text"
+              :placeholder="t('auth.register.inviteCodePlaceholder')"
+              :disabled="regLoading"
+              autocomplete="off"
+              class="editorial-input"
+              :class="{ 'is-error': !!inviteCodeError }"
+              @input="updateInviteCode(($event.target as HTMLInputElement).value)"
+              @blur="!regLoading && validateInviteCode()"
+            >
+            <p
+              v-if="inviteCodeError"
+              class="field-error"
+              role="alert"
+            >
+              {{ inviteCodeError }}
+            </p>
+          </div>
+          <button
+            v-else
+            type="button"
+            class="invite-toggle-btn"
+            :disabled="regLoading"
+            @click="showInviteInput = true"
+          >
+            {{ t('auth.register.addInviteCode') }}
+          </button>
+
+          <!-- Turnstile (register action) -->
+          <div
+            v-if="turnstileRequired"
+            class="field"
+          >
+            <div class="field-head">
+              <label>{{ t('auth.register.turnstile') }} <span class="required-mark">*</span></label>
+            </div>
+            <TurnstileWidget
+              ref="turnstileWidgetRef"
+              v-model="turnstileToken"
+              :site-key="turnstileSiteKey"
+              :action="currentTurnstileAction"
+              :disabled="regLoading || isSendingCode"
+              @error="handleTurnstileError"
+            />
+          </div>
+
+          <button
+            type="submit"
+            class="primary-btn"
+            :disabled="regLoading || !canSubmitRegister"
+          >
+            {{ regLoading
+              ? regLoadingText
+              : (emailConfigured && requireEmailVerification
+                ? t('auth.register.completeRegistration')
+                : t('auth.register.submit')) }}
+          </button>
+        </template>
 
         <div class="auth-footer">
           <span>{{ t('auth.register.hasAccount') }}</span>
@@ -585,25 +674,63 @@
       </form>
     </template>
 
-    <!-- Privacy Policy Reader Modal -->
+    <!-- Privacy Policy Reader & Registration Confirmation Modal -->
     <Dialog
       v-model="privacyDialogOpen"
       size="2xl"
+      trap-focus
       :title="t('site.privacy.title')"
     >
+      <p
+        v-if="privacyPromptAction"
+        class="privacy-confirm-hint"
+      >
+        {{ t('auth.register.privacyConfirmHint') }}
+      </p>
       <!-- eslint-disable vue/no-v-html -->
       <div
+        ref="privacyPolicyContent"
         class="prose prose-sm dark:prose-invert max-h-[60vh] max-w-none overflow-y-auto"
+        role="region"
+        tabindex="0"
+        :aria-label="t('site.privacy.title')"
         v-html="renderedPrivacyPolicy"
       />
       <!-- eslint-enable vue/no-v-html -->
       <template #footer>
-        <Button
-          type="button"
-          @click="privacyDialogOpen = false"
-        >
-          {{ t('auth.register.acknowledge') }}
-        </Button>
+        <div class="flex w-full items-center justify-between gap-3">
+          <RouterLink
+            to="/privacy-policy"
+            target="_blank"
+            class="privacy-ext-link"
+          >
+            {{ t('auth.register.openInNewWindow') }}
+          </RouterLink>
+          <div class="flex items-center gap-2">
+            <template v-if="privacyPromptAction">
+              <Button
+                type="button"
+                variant="outline"
+                @click="privacyDialogOpen = false"
+              >
+                {{ t('common.cancel') }}
+              </Button>
+              <Button
+                type="button"
+                @click="handleConfirmPrivacyPolicy"
+              >
+                {{ t('auth.register.agreeAndContinue') }}
+              </Button>
+            </template>
+            <Button
+              v-else
+              type="button"
+              @click="privacyDialogOpen = false"
+            >
+              {{ t('auth.register.acknowledge') }}
+            </Button>
+          </div>
+        </div>
       </template>
     </Dialog>
   </div>
@@ -618,8 +745,9 @@ import { marked } from 'marked'
 import { useAuthStore } from '@/stores/auth'
 import { useToast } from '@/composables/useToast'
 import { useI18n } from '@/i18n'
-import { authApi, type RegisterRequest, type RegistrationPrivacyPolicySettings } from '@/api/auth'
+import { authApi, type RegisterRequest } from '@/api/auth'
 import { oauthApi, type OAuthProviderInfo } from '@/api/oauth'
+import { isPrivacyPolicyRequired, useRegistrationPolicy } from '../composables/useRegistrationPolicy'
 import { getOAuthIcon } from '@/utils/oauth-icons'
 import { getClientDeviceId } from '@/utils/deviceId'
 import { getApiUrl } from '@/utils/url'
@@ -637,7 +765,6 @@ import {
 } from '@/utils/passwordPolicy'
 import { Dialog } from '@/components/ui'
 import Button from '@/components/ui/button.vue'
-import Checkbox from '@/components/ui/checkbox.vue'
 import TurnstileWidget from './TurnstileWidget.vue'
 
 interface Props {
@@ -648,6 +775,10 @@ interface Props {
 withDefaults(defineProps<Props>(), {
   siteName: 'UpToken'
 })
+
+const emit = defineEmits<{
+  'privacy-policy-change': [enabled: boolean]
+}>()
 
 const authStore = useAuthStore()
 const router = useRouter()
@@ -701,12 +832,7 @@ const emailConfigured = ref(false)
 const passwordPolicyLevel = ref<PasswordPolicyLevel>('weak')
 const turnstileEnabled = ref(false)
 const turnstileSiteKeyRaw = ref<string | null>(null)
-const privacyPolicy = ref<RegistrationPrivacyPolicySettings>({
-  enabled: false,
-  format: 'markdown',
-  content: '',
-  version: ''
-})
+const { privacyPolicy, refreshPrivacyPolicy, oauthRegistrationPending, startOAuthRegistration } = useRegistrationPolicy()
 
 // LDAP & Local settings
 const PREFERRED_AUTH_TYPE_KEY = 'aether_preferred_auth_type'
@@ -797,6 +923,46 @@ function handleOAuthLogin(providerType: string) {
   window.location.href = authorizeUrl.toString()
 }
 
+type PrivacyPromptAction =
+  | null
+  | { kind: 'register' }
+  | { kind: 'oauth'; providerType: string }
+
+const privacyPromptAction = ref<PrivacyPromptAction>(null)
+
+function handleOAuthRegistration(providerType: string) {
+  if (oauthRegistrationPending.value) return
+  if (privacyPolicyEnabled.value && !privacyAccepted.value) {
+    privacyPromptAction.value = { kind: 'oauth', providerType }
+    privacyDialogOpen.value = true
+    return
+  }
+  if (privacyPolicyEnabled.value) {
+    void startOAuthRegistration(providerType, privacyPolicyVersion.value)
+    return
+  }
+  handleOAuthLogin(providerType)
+}
+
+function openPrivacyPolicy() {
+  privacyPromptAction.value = null
+  privacyDialogOpen.value = true
+}
+
+function handleConfirmPrivacyPolicy() {
+  const pending = privacyPromptAction.value
+  privacyAccepted.value = true
+  privacyPromptAction.value = null
+  privacyDialogOpen.value = false
+  if (pending?.kind === 'register') {
+    void handleRegisterSubmit()
+  } else if (pending?.kind === 'oauth') {
+    void startOAuthRegistration(pending.providerType, privacyPolicyVersion.value)
+  }
+}
+
+defineExpose({ openPrivacyPolicy })
+
 // Register form state
 const INVITE_CODE_STORAGE_KEY = 'aether_invite_code'
 const formNonce = ref(Math.random().toString(36).slice(2, 10))
@@ -818,6 +984,8 @@ const cooldownSeconds = ref(0)
 const expireMinutes = ref(5)
 let cooldownTimer: number | null = null
 
+const registrationEmail = ref<HTMLInputElement | null>(null)
+const registrationUsername = ref<HTMLInputElement | null>(null)
 const codeInputRefs = ref<(HTMLInputElement | null)[]>([])
 const codeDigits = ref<string[]>(['', '', '', '', '', ''])
 
@@ -845,11 +1013,36 @@ function handleTurnstileError(message: string) {
 
 const inviteCode = ref('')
 const inviteCodeError = ref('')
+const showInviteInput = ref(false)
 let inviteValidationSequence = 0
 const privacyAccepted = ref(false)
 const privacyDialogOpen = ref(false)
+const privacyPolicyContent = ref<HTMLElement | null>(null)
 const privacyPolicyEnabled = computed(() => !!privacyPolicy.value?.enabled)
 const privacyPolicyVersion = computed(() => privacyPolicy.value?.version || '1')
+
+const isRegisterStep1 = computed(() =>
+  emailConfigured.value && requireEmailVerification.value && !emailVerified.value
+)
+const verificationCode = computed(() => codeDigits.value.join(''))
+const canVerifyCode = computed(() =>
+  !isSendingCode.value && !regLoading.value && !emailVerified.value &&
+  !!regForm.value.email && !!emailVerificationToken.value && /^\d{6}$/.test(verificationCode.value)
+)
+
+watch(privacyPolicy, () => { privacyAccepted.value = false })
+
+watch(privacyPolicyEnabled, (enabled) => {
+  emit('privacy-policy-change', enabled)
+}, { immediate: true })
+
+watch(privacyDialogOpen, (open) => {
+  if (open) {
+    privacyPolicyContent.value?.focus({ preventScroll: true })
+  } else {
+    privacyPromptAction.value = null
+  }
+}, { flush: 'post' })
 
 const renderedPrivacyPolicy = computed(() => {
   const policy = privacyPolicy.value
@@ -959,7 +1152,6 @@ const canSubmitRegister = computed(() => {
     currentTurnstileAction.value === 'register' &&
     !turnstileToken.value
   ) return false
-  if (privacyPolicyEnabled.value && !privacyAccepted.value) return false
   return true
 })
 
@@ -975,8 +1167,9 @@ function startCooldown(seconds: number) {
   }, 1000)
 }
 
-function clearCodeInputs() {
+async function clearCodeInputs() {
   codeDigits.value = ['', '', '', '', '', '']
+  await nextTick()
   codeInputRefs.value[0]?.focus()
 }
 
@@ -991,10 +1184,7 @@ function handleCodeInput(index: number, event: Event) {
   if (value && index < 5) {
     codeInputRefs.value[index + 1]?.focus()
   }
-  const fullCode = codeDigits.value.join('')
-  if (fullCode.length === 6 && /^\d+$/.test(fullCode)) {
-    void handleCodeComplete(fullCode)
-  }
+  void handleCodeComplete()
 }
 
 function handleCodeKeyDown(index: number, event: KeyboardEvent) {
@@ -1021,12 +1211,11 @@ function handleCodePaste(event: ClipboardEvent) {
   }
   const nextEmpty = codeDigits.value.findIndex((d) => !d)
   codeInputRefs.value[nextEmpty >= 0 ? nextEmpty : 5]?.focus()
-  if (pasted.length === 6) {
-    void handleCodeComplete(pasted)
-  }
+  void handleCodeComplete()
 }
 
 async function handleSendCode() {
+  if (isSendingCode.value || regLoading.value) return
   if (!regForm.value.email) {
     showError(t('auth.register.emailRequired'))
     return
@@ -1041,59 +1230,70 @@ async function handleSendCode() {
       regForm.value.email,
       turnstileRequired.value ? turnstileToken.value : undefined
     )
-    if (response.success) {
-      emailVerificationToken.value = response.verification_token
-      resetTurnstile()
-      codeSentAt.value = Date.now()
-      if (response.expire_minutes) expireMinutes.value = response.expire_minutes
-      showSuccess(t('auth.register.codeSent', { minutes: expireMinutes.value }), t('auth.register.codeSentTitle'))
-      startCooldown(60)
-      await nextTick()
-      codeInputRefs.value[0]?.focus()
-    } else {
-      resetTurnstile()
+    if (!response.success) {
       showError(response.message || t('auth.register.tryAgainLater'), t('auth.register.sendFailed'))
+      return
     }
+    emailVerificationToken.value = response.verification_token
+    verificationError.value = false
+    codeDigits.value = ['', '', '', '', '', '']
+    codeSentAt.value = Date.now()
+    if (response.expire_minutes) expireMinutes.value = response.expire_minutes
+    showSuccess(t('auth.register.codeSent', { minutes: expireMinutes.value }), t('auth.register.codeSentTitle'))
+    startCooldown(60)
   } catch (error: unknown) {
-    resetTurnstile()
     showError(parseApiError(error, t('auth.register.networkRetry')), t('auth.register.sendFailed'))
+    return
   } finally {
     isSendingCode.value = false
     resetTurnstile()
   }
+  await nextTick()
+  codeInputRefs.value[0]?.focus()
 }
 
-async function handleCodeComplete(code: string) {
-  if (!regForm.value.email || code.length !== 6 || emailVerified.value) return
+async function handleCodeComplete() {
+  if (!canVerifyCode.value) return
   regLoading.value = true
   regLoadingText.value = t('auth.register.verifying')
   verificationError.value = false
   try {
-    if (!emailVerificationToken.value) {
-      verificationError.value = true
-      showError(t('auth.register.codeRetry'), t('auth.register.verifyFailed'))
-      return
-    }
     const response = await authApi.verifyEmail(
       regForm.value.email,
-      code,
+      verificationCode.value,
       emailVerificationToken.value
     )
     if (response.success) {
       emailVerified.value = true
+      void nextTick(() => registrationUsername.value?.focus())
       showSuccess(t('auth.register.emailVerified'), t('auth.register.verifySuccess'))
     } else {
       verificationError.value = true
       showError(response.message || t('auth.register.codeInvalid'), t('auth.register.verifyFailed'))
-      clearCodeInputs()
+      void clearCodeInputs()
     }
   } catch (error: unknown) {
     verificationError.value = true
     showError(parseApiError(error, t('auth.register.codeRetry')), t('auth.register.verifyFailed'))
-    clearCodeInputs()
+    void clearCodeInputs()
   } finally {
     regLoading.value = false
   }
+}
+
+function handleChangeVerifiedEmail() {
+  emailVerified.value = false
+  void nextTick(() => registrationEmail.value?.focus())
+  emailVerificationToken.value = ''
+  verificationError.value = false
+  codeSentAt.value = null
+  cooldownSeconds.value = 0
+  codeDigits.value = ['', '', '', '', '', '']
+  if (cooldownTimer !== null) {
+    window.clearInterval(cooldownTimer)
+    cooldownTimer = null
+  }
+  resetTurnstile()
 }
 
 async function handleRegisterSubmit() {
@@ -1118,7 +1318,8 @@ async function handleRegisterSubmit() {
     return
   }
   if (privacyPolicyEnabled.value && !privacyAccepted.value) {
-    showError(t('auth.register.agreePrivacy'))
+    privacyPromptAction.value = { kind: 'register' }
+    privacyDialogOpen.value = true
     return
   }
 
@@ -1157,6 +1358,10 @@ async function handleRegisterSubmit() {
     activeMode.value = 'login'
   } catch (error: unknown) {
     resetTurnstile()
+    if (isPrivacyPolicyRequired(error)) {
+      await refreshPrivacyPolicy()
+      return
+    }
     if (axios.isAxiosError(error) && error.response?.data?.code === 'INVITE_INVALID') {
       inviteCodeError.value = parseApiError(error, t('auth.register.invalidInviteCode'))
     }
@@ -1177,7 +1382,9 @@ function resetRegisterForm() {
   cooldownSeconds.value = 0
   inviteCode.value = loadInviteCode()
   inviteCodeError.value = ''
+  showInviteInput.value = !!inviteCode.value
   privacyAccepted.value = false
+  privacyPromptAction.value = null
   formNonce.value = Math.random().toString(36).slice(2, 10)
   codeDigits.value = ['', '', '', '', '', '']
   if (cooldownTimer !== null) {
@@ -1192,6 +1399,7 @@ function switchMode(mode: 'login' | 'register') {
   activeMode.value = mode
   if (mode === 'register') {
     inviteCode.value = loadInviteCode()
+    showInviteInput.value = !!inviteCode.value
     void validateInviteCode()
   }
 }
@@ -1488,7 +1696,7 @@ onUnmounted(() => {
   display: flex;
   align-items: baseline;
   gap: 32px;
-  margin-bottom: 12px;
+  margin-bottom: 22px;
 }
 
 .editorial-tab {
@@ -1683,6 +1891,11 @@ form[data-oauth-count='0'] .primary-btn {
   border-color: rgba(227, 224, 211, 0.14);
   background: rgba(48, 48, 46, 0.65);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.oauth-btn[aria-disabled="true"] {
+  cursor: wait;
+  opacity: 0.6;
 }
 
 .oauth-btn:hover {
@@ -1948,34 +2161,95 @@ form[data-oauth-count='0'] .primary-btn {
   color: var(--muted-foreground);
 }
 
-.privacy-box {
-  margin-bottom: 14px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(61, 57, 41, 0.12);
-  background: rgba(61, 57, 41, 0.03);
+.field-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
-.dark .privacy-box {
-  border-color: rgba(227, 224, 211, 0.12);
-  background: rgba(255, 255, 255, 0.03);
+@media (max-width: 520px) {
+  .field-two-col {
+    grid-template-columns: 1fr;
+  }
 }
 
-.privacy-label {
+.verified-email-chip {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  margin-bottom: 16px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+  font-family: var(--sans-serif);
+  font-size: 13px;
+}
+
+.verified-email-meta {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  min-width: 0;
   color: var(--foreground);
+  font-weight: 500;
+}
+
+.verified-check-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.invite-toggle-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: -2px 0 14px;
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--sans-serif);
+  font-size: 12.5px;
+  color: var(--muted-foreground);
   cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.invite-toggle-btn:hover:not(:disabled) {
+  color: var(--primary);
+}
+
+.invite-toggle-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.privacy-confirm-hint {
+  margin-bottom: 12px;
+  font-family: var(--sans-serif);
+  font-size: 13px;
+  color: var(--muted-foreground);
 }
 
 .privacy-ext-link {
-  margin-left: 4px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--muted-foreground);
   text-decoration: underline;
   text-underline-offset: 3px;
+  transition: color 150ms ease;
+}
+
+.privacy-ext-link:hover {
+  color: var(--foreground);
 }
 
 /* Exact project Button.vue default variant */

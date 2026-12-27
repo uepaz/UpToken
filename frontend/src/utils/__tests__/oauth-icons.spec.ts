@@ -30,4 +30,12 @@ describe('getOAuthIcon', () => {
     expect(rendered).not.toContain('javascript:')
     expect(rendered).not.toContain('data:')
   })
+
+  it('falls back to built-in icons for prefixed custom provider types when icon URL is empty', () => {
+    expect(getOAuthIcon('custom_google')).toBe(OAUTH_ICONS.google)
+    expect(getOAuthIcon('oidc_github', '')).toBe(OAUTH_ICONS.github)
+    expect(getOAuthIcon('custom_google', 'https://cdn.example/google.svg')).toContain(
+      'src="https://cdn.example/google.svg"',
+    )
+  })
 })

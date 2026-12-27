@@ -65,6 +65,6 @@ pub use tx::{
 };
 pub use types::DatabaseRecordId;
 pub use usage::{cleanup, SqlxUsageReadRepository};
-pub use users::SqlxUserReadRepository;
+pub use users::{read_registration_privacy_policy, SqlxUserReadRepository};
 pub use video_tasks::{SqlxVideoTaskReadRepository, SqlxVideoTaskRepository};
 pub use wallet::SqlxWalletRepository;

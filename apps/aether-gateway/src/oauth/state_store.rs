@@ -25,6 +25,8 @@ pub(crate) struct StoredIdentityOAuthState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pkce_verifier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) privacy_policy_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) bind_user_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) bind_session_id: Option<String>,
@@ -62,6 +64,7 @@ impl StoredIdentityOAuthState {
             client_device_id: client_device_id.into(),
             browser_binding_hash,
             pkce_verifier,
+            privacy_policy_version: None,
             bind_user_id: None,
             bind_session_id: None,
             created_at: current_unix_secs(),
@@ -83,6 +86,7 @@ impl StoredIdentityOAuthState {
             client_device_id: client_device_id.into(),
             browser_binding_hash: Some(browser_binding_hash),
             pkce_verifier,
+            privacy_policy_version: None,
             bind_user_id: Some(user_id.into()),
             bind_session_id: Some(session_id.into()),
             created_at: current_unix_secs(),
@@ -223,10 +227,11 @@ fn validate_identity_oauth_state(
             record.bind_user_id.is_none() && record.bind_session_id.is_none()
         }
         IdentityOAuthStateMode::Bind => {
-            record
-                .bind_user_id
-                .as_deref()
-                .is_some_and(|value| !value.trim().is_empty())
+            record.privacy_policy_version.is_none()
+                && record
+                    .bind_user_id
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
                 && record
                     .bind_session_id
                     .as_deref()

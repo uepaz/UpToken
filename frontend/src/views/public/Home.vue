@@ -100,8 +100,10 @@
           :aria-label="t('site.home.login')"
         >
           <InlineAuthPanel
+            ref="inlineAuthPanelRef"
             :site-name="displaySiteName"
             :dashboard-path="dashboardPath"
+            @privacy-policy-change="hasPrivacyPolicy = $event"
           />
         </section>
       </div>
@@ -110,6 +112,7 @@
       <footer
         class="page-footer"
         aria-label="Supported AI Platforms"
+        :inert.attr="phaseSplit ? undefined : true"
       >
         <span>Claude</span>
         <span class="footer-dot" />
@@ -118,6 +121,19 @@
         <span>Gemini</span>
         <span class="footer-dot" />
         <span>Codex CLI</span>
+        <template v-if="hasPrivacyPolicy">
+          <span
+            class="footer-pipe"
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            class="footer-privacy-link"
+            @click="inlineAuthPanelRef?.openPrivacyPolicy()"
+          >
+            {{ t('site.privacy.title') }}
+          </button>
+        </template>
       </footer>
     </main>
   </div>
@@ -149,6 +165,8 @@ const dashboardPath = computed(() =>
 )
 
 const ribbonLogoRef = ref<InstanceType<typeof UpTokenRibbonLogo> | null>(null)
+const inlineAuthPanelRef = ref<InstanceType<typeof InlineAuthPanel> | null>(null)
+const hasPrivacyPolicy = ref(false)
 
 const TYPE_PREFIX = 'Welcome to '
 const typedPrefix = ref('')
@@ -600,14 +618,18 @@ onUnmounted(() => {
   letter-spacing: 0.04em;
   color: var(--muted-foreground);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 720ms ease 460ms, transform 720ms ease 460ms;
+  transition: opacity 720ms ease 460ms, transform 720ms ease 460ms, visibility 0s linear 1180ms;
   white-space: nowrap;
 }
 
 .uptoken-home.phase-split .page-footer {
-  opacity: 0.78;
+  opacity: 1;
+  visibility: visible;
   transform: translateX(-50%) translateY(0);
+  pointer-events: auto;
+  transition-delay: 460ms;
 }
 
 .footer-dot {
@@ -616,6 +638,30 @@ onUnmounted(() => {
   border-radius: 50%;
   background: var(--primary);
   opacity: 0.6;
+}
+
+.footer-pipe {
+  width: 1px;
+  height: 11px;
+  background: color-mix(in srgb, var(--foreground) 22%, transparent);
+}
+
+.footer-privacy-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: var(--sans-serif);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--foreground);
+  cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.footer-privacy-link:hover,
+.footer-privacy-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 /* Mobile Responsive: seamless vertical stack */
@@ -675,6 +721,22 @@ onUnmounted(() => {
   }
   .uptoken-home.phase-split .page-footer {
     transform: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .page-footer {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
+  .footer-pipe {
+    display: none;
+  }
+  .footer-privacy-link {
+    flex-basis: 100%;
+    min-height: 36px;
   }
 }
 </style>

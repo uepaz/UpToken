@@ -21,6 +21,46 @@
         </p>
       </div>
 
+      <!-- OAuth 快速注册 -->
+      <div
+        v-if="oauthProviders.length > 0"
+        class="space-y-4"
+      >
+        <div
+          class="grid gap-2"
+          :class="oauthProviders.length === 1 ? 'grid-cols-1' : 'grid-cols-2'"
+        >
+          <button
+            v-for="p in oauthProviders"
+            :key="p.provider_type"
+            type="button"
+            class="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted/40"
+            :aria-disabled="oauthRegistrationPending"
+            :class="{ 'cursor-wait opacity-60': oauthRegistrationPending }"
+            @click="handleOAuthRegistration(p.provider_type)"
+          >
+            <!-- eslint-disable vue/no-v-html -->
+            <span
+              class="inline-flex h-4 w-4 shrink-0 items-center justify-center"
+              v-html="getOAuthIcon(p.provider_type, p.icon_url)"
+            />
+            <!-- eslint-enable vue/no-v-html -->
+            <span class="truncate">
+              {{ oauthProviders.length === 1
+                ? t('auth.register.oauthWithProvider', { provider: p.display_name })
+                : p.display_name }}
+            </span>
+          </button>
+        </div>
+        <div class="flex items-center gap-3">
+          <div class="h-px flex-1 bg-border" />
+          <span class="px-2 text-xs text-muted-foreground">
+            {{ emailConfigured ? t('auth.register.orUseEmail') : t('auth.register.orUseUsername') }}
+          </span>
+          <div class="h-px flex-1 bg-border" />
+        </div>
+      </div>
+
       <!-- 注册表单 -->
       <form
         class="space-y-4"
@@ -46,12 +86,13 @@
           </Label>
           <Input
             id="reg-email"
+            ref="registrationEmail"
             v-model="formData.email"
             type="email"
             placeholder="hello@example.com"
             :required="requireEmailVerification"
             disable-autofill
-            :disabled="isLoading || emailVerified"
+            :disabled="isLoading || isSendingCode || emailVerified"
           />
         </div>
 
@@ -82,10 +123,10 @@
               variant="link"
               size="sm"
               class="h-auto p-0 text-xs"
-              :disabled="isSendingCode || !canSendCode || emailVerified"
-              @click="handleSendCode"
+              :disabled="isLoading || isSendingCode || (!emailVerified && !canSendCode)"
+              @click="emailVerified ? changeVerifiedEmail() : handleSendCode()"
             >
-              {{ sendCodeButtonText }}
+              {{ emailVerified ? t('auth.register.changeEmail') : sendCodeButtonText }}
             </Button>
           </div>
           <div class="flex justify-center gap-2">
@@ -125,6 +166,7 @@
                 :key="index"
                 :ref="(el) => setCodeInputRef(index, el as HTMLInputElement)"
                 v-model="codeDigits[index]"
+                :aria-label="t('auth.register.verificationDigit', { index: index + 1 })"
                 type="text"
                 inputmode="numeric"
                 maxlength="1"
@@ -132,7 +174,7 @@
                 data-form-type="other"
                 class="w-12 h-14 text-center text-xl font-semibold border-2 rounded-lg bg-background transition-all focus:outline-none focus:ring-2 focus:ring-primary/20"
                 :class="verificationError ? 'border-destructive' : 'border-border focus:border-primary'"
-                :disabled="emailVerified"
+                :disabled="isLoading || emailVerified || !emailVerificationToken"
                 @input="handleCodeInput(index, $event)"
                 @keydown="handleCodeKeyDown(index, $event)"
                 @paste="handleCodePaste"
@@ -146,6 +188,7 @@
           <Label for="reg-uname">{{ registerUi.username }} <span class="text-destructive">*</span></Label>
           <Input
             id="reg-uname"
+            ref="registrationUsername"
             v-model="formData.username"
             type="text"
             :placeholder="registerUi.usernamePlaceholder"
@@ -311,20 +354,39 @@
   <Dialog
     v-model="privacyDialogOpen"
     size="2xl"
+    trap-focus
     :title="registerUi.privacyTitle"
   >
+    <p
+      v-if="pendingOAuthProvider"
+      class="mb-3 text-sm text-muted-foreground"
+    >
+      {{ t('auth.register.privacyConfirmHint') }}
+    </p>
     <!-- eslint-disable vue/no-v-html -->
     <div
+      ref="privacyPolicyContent"
       class="prose prose-sm dark:prose-invert max-h-[60vh] max-w-none overflow-y-auto"
+      role="region"
+      tabindex="0"
+      :aria-label="registerUi.privacyTitle"
       v-html="renderedPrivacyPolicy"
     />
     <!-- eslint-enable vue/no-v-html -->
     <template #footer>
       <Button
+        v-if="pendingOAuthProvider"
         type="button"
+        @click="confirmOAuthRegistration"
+      >
+        {{ t('auth.register.agreeAndContinue') }}
+      </Button>
+      <Button
+        type="button"
+        :variant="pendingOAuthProvider ? 'outline' : 'default'"
         @click="privacyDialogOpen = false"
       >
-        {{ registerUi.acknowledge }}
+        {{ pendingOAuthProvider ? t('common.cancel') : registerUi.acknowledge }}
       </Button>
     </template>
   </Dialog>
@@ -336,6 +398,9 @@ import axios from 'axios'
 import { RouterLink } from 'vue-router'
 import { marked } from 'marked'
 import { authApi, type RegisterRequest, type RegistrationPrivacyPolicySettings } from '@/api/auth'
+import { isPrivacyPolicyRequired } from '../composables/useRegistrationPolicy'
+import type { OAuthProviderInfo } from '@/api/oauth'
+import { getOAuthIcon } from '@/utils/oauth-icons'
 import { useToast } from '@/composables/useToast'
 import { useI18n } from '@/i18n'
 import { parseApiError } from '@/utils/errorParser'
@@ -365,7 +430,9 @@ const props = withDefaults(defineProps<Props>(), {
     format: 'markdown',
     content: '',
     version: ''
-  })
+  }),
+  oauthProviders: () => [],
+  oauthRegistrationPending: false,
 })
 
 const emit = defineEmits<Emits>()
@@ -381,12 +448,16 @@ interface Props {
   turnstileEnabled?: boolean
   turnstileSiteKey?: string | null
   privacyPolicy?: RegistrationPrivacyPolicySettings
+  oauthProviders?: OAuthProviderInfo[]
+  oauthRegistrationPending?: boolean
 }
 
 interface Emits {
   (e: 'update:open', value: boolean): void
   (e: 'success'): void
+  (e: 'refreshPrivacyPolicy'): void
   (e: 'switchToLogin'): void
+  (e: 'oauthLogin', providerType: string, privacyPolicyVersion?: string): void
 }
 
 const { success, error: showError } = useToast()
@@ -428,6 +499,8 @@ function createFormNonce(): string {
 }
 
 // Verification code inputs
+const registrationEmail = ref<InstanceType<typeof Input> | null>(null)
+const registrationUsername = ref<InstanceType<typeof Input> | null>(null)
 const codeInputRefs = ref<(HTMLInputElement | null)[]>([])
 const codeDigits = ref<string[]>(['', '', '', '', '', ''])
 
@@ -505,7 +578,7 @@ const handleCodePaste = (event: ClipboardEvent) => {
 
 const clearCodeInputs = () => {
   codeDigits.value = ['', '', '', '', '', '']
-  codeInputRefs.value[0]?.focus()
+  void nextTick(() => codeInputRefs.value[0]?.focus())
 }
 
 const isOpen = computed({
@@ -557,8 +630,38 @@ const inviteCodeError = ref('')
 let inviteValidationSequence = 0
 const privacyAccepted = ref(false)
 const privacyDialogOpen = ref(false)
+const privacyPolicyContent = ref<HTMLElement | null>(null)
+const pendingOAuthProvider = ref<string | null>(null)
 const privacyPolicyEnabled = computed(() => !!props.privacyPolicy?.enabled)
 const privacyPolicyVersion = computed(() => props.privacyPolicy?.version || '1')
+
+watch(privacyDialogOpen, (open) => {
+  if (open) {
+    privacyPolicyContent.value?.focus({ preventScroll: true })
+  } else {
+    pendingOAuthProvider.value = null
+  }
+}, { flush: 'post' })
+
+watch(() => props.privacyPolicy, () => { privacyAccepted.value = false })
+
+function handleOAuthRegistration(providerType: string) {
+  if (props.oauthRegistrationPending) return
+  if (privacyPolicyEnabled.value && !privacyAccepted.value) {
+    pendingOAuthProvider.value = providerType
+    privacyDialogOpen.value = true
+    return
+  }
+  emit('oauthLogin', providerType, privacyPolicyEnabled.value ? privacyPolicyVersion.value : undefined)
+}
+
+function confirmOAuthRegistration() {
+  const providerType = pendingOAuthProvider.value
+  if (!providerType) return
+  privacyAccepted.value = true
+  privacyDialogOpen.value = false
+  handleOAuthRegistration(providerType)
+}
 const renderedPrivacyPolicy = computed(() => {
   const policy = props.privacyPolicy
   if (!policy?.content) return `<p>${t('site.privacy.empty')}</p>`
@@ -643,7 +746,6 @@ const canSendCode = computed(() => {
 
 const sendCodeButtonText = computed(() => {
   if (isSendingCode.value) return t('auth.register.sendingCode')
-  if (emailVerified.value) return t('auth.register.verified')
   if (cooldownSeconds.value > 0) return t('auth.register.retryAfterSeconds', { seconds: cooldownSeconds.value })
   if (
     turnstileRequired.value &&
@@ -742,22 +844,31 @@ const checkAndRestoreVerificationStatus = async (email: string) => {
 // 邮箱查询防抖定时器
 let emailCheckTimer: number | null = null
 
+function resetEmailVerification() {
+  emailVerified.value = false
+  emailVerificationToken.value = ''
+  verificationError.value = false
+  codeSentAt.value = null
+  cooldownSeconds.value = 0
+  if (cooldownTimer.value !== null) {
+    clearInterval(cooldownTimer.value)
+    cooldownTimer.value = null
+  }
+  codeDigits.value = ['', '', '', '', '', '']
+}
+
+function changeVerifiedEmail() {
+  resetEmailVerification()
+  void nextTick(() => registrationEmail.value?.inputRef?.focus())
+}
+
 // 监听邮箱变化，查询验证状态
 watch(
   () => formData.value.email,
   (newEmail, oldEmail) => {
     // 邮箱变化时重置验证状态
     if (newEmail !== oldEmail) {
-      emailVerified.value = false
-      emailVerificationToken.value = ''
-      verificationError.value = false
-      codeSentAt.value = null
-      cooldownSeconds.value = 0
-      if (cooldownTimer.value !== null) {
-        clearInterval(cooldownTimer.value)
-        cooldownTimer.value = null
-      }
-      codeDigits.value = ['', '', '', '', '', '']
+      resetEmailVerification()
       // Turnstile validates the action, not the email value. Keep its challenge stable while typing.
     }
 
@@ -825,12 +936,8 @@ const resetForm = () => {
     confirmPassword: '',
     verificationCode: ''
   }
-  emailVerified.value = false
-  emailVerificationToken.value = ''
-  verificationError.value = false
+  resetEmailVerification()
   isSendingCode.value = false
-  codeSentAt.value = null
-  cooldownSeconds.value = 0
   inviteCode.value = loadInviteCode()
   inviteCodeError.value = ''
   void validateInviteCode()
@@ -840,14 +947,6 @@ const resetForm = () => {
   // Reset password field nonce
   formNonce.value = createFormNonce()
 
-  // Clear timer
-  if (cooldownTimer.value !== null) {
-    clearInterval(cooldownTimer.value)
-    cooldownTimer.value = null
-  }
-
-  // Clear verification code inputs
-  codeDigits.value = ['', '', '', '', '', '']
   resetTurnstile()
 }
 
@@ -906,7 +1005,7 @@ const handleCodeComplete = async (code: string) => {
   if (!formData.value.email || code.length !== 6) return
 
   // 如果已经验证成功，不再重复验证
-  if (emailVerified.value) return
+  if (isLoading.value || isSendingCode.value || emailVerified.value) return
 
   isLoading.value = true
   loadingText.value = t('auth.register.verifying')
@@ -926,6 +1025,7 @@ const handleCodeComplete = async (code: string) => {
 
     if (response.success) {
       emailVerified.value = true
+      void nextTick(() => registrationUsername.value?.inputRef?.focus())
       success(t('auth.register.emailVerified'), t('auth.register.verifySuccess'))
     } else {
       verificationError.value = true
@@ -1011,6 +1111,11 @@ const handleSubmit = async () => {
     isOpen.value = false
   } catch (error: unknown) {
     resetTurnstile()
+    if (isPrivacyPolicyRequired(error)) {
+      privacyAccepted.value = false
+      emit('refreshPrivacyPolicy')
+      return
+    }
     if (axios.isAxiosError(error) && error.response?.data?.code === 'INVITE_INVALID') {
       inviteCodeError.value = parseApiError(error, t('auth.register.invalidInviteCode'))
     }

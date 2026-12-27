@@ -13,6 +13,7 @@ use aether_oauth::identity::{
 use axum::http::header::{LOCATION, SET_COOKIE};
 use axum::http::HeaderValue;
 use hmac::{Hmac, Mac};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use url::form_urlencoded;
 
@@ -139,7 +140,7 @@ pub(super) async fn maybe_build_local_oauth_response(
     request_context: &GatewayPublicRequestContext,
     headers: &http::HeaderMap,
     client_ip: std::net::IpAddr,
-    _request_body: Option<&Bytes>,
+    request_body: Option<&Bytes>,
 ) -> Option<Response<Body>> {
     let decision = request_context.control_decision.as_ref()?;
     if decision.route_family.as_deref() != Some("oauth") {
@@ -153,8 +154,8 @@ pub(super) async fn maybe_build_local_oauth_response(
         {
             Some(handle_oauth_list_providers(state).await)
         }
-        Some("authorize") if request_context.request_method == http::Method::GET => {
-            Some(handle_oauth_authorize(state, request_context, headers).await)
+        Some("authorize") => {
+            Some(handle_oauth_authorize(state, request_context, headers, request_body).await)
         }
         Some("callback") if request_context.request_method == http::Method::GET => {
             Some(handle_oauth_callback(state, request_context, headers, client_ip).await)
@@ -242,10 +243,26 @@ async fn handle_oauth_links(
     }
 }
 
+#[derive(Deserialize)]
+struct OAuthRegistrationConsent {
+    privacy_policy_version: String,
+}
+
+enum IdentityOAuthStart {
+    Login {
+        privacy_policy_version: Option<String>,
+    },
+    Bind {
+        user_id: String,
+        session_id: String,
+    },
+}
+
 async fn handle_oauth_authorize(
     state: &AppState,
     request_context: &GatewayPublicRequestContext,
     headers: &http::HeaderMap,
+    request_body: Option<&Bytes>,
 ) -> Response<Body> {
     let Some(provider_type) =
         public_oauth_provider_from_path(&request_context.request_path, "authorize")
@@ -260,15 +277,69 @@ async fn handle_oauth_authorize(
         Ok(value) => value,
         Err(response) => return response,
     };
-    start_identity_oauth(
+    let with_consent = request_context.request_method == http::Method::POST;
+    let privacy_policy_version = if with_consent {
+        if !headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value.split(';').next().is_some_and(|media_type| {
+                    media_type.trim().eq_ignore_ascii_case("application/json")
+                })
+            })
+        {
+            return build_auth_error_response(
+                http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Expected application/json",
+                false,
+            );
+        }
+        let Some(consent) = request_body
+            .and_then(|body| serde_json::from_slice::<OAuthRegistrationConsent>(body).ok())
+        else {
+            return build_auth_error_response(
+                http::StatusCode::BAD_REQUEST,
+                "缺少隐私政策版本",
+                false,
+            );
+        };
+        let Ok(policy) = state.registration_privacy_policy().await else {
+            return build_auth_error_response(
+                http::StatusCode::SERVICE_UNAVAILABLE,
+                "隐私政策暂不可用",
+                false,
+            );
+        };
+        match policy.accepted_version(Some(&consent.privacy_policy_version)) {
+            Ok(version) => version.map(str::to_owned),
+            Err(_) => return super::support_auth::privacy_policy_error_response(&policy),
+        }
+    } else {
+        None
+    };
+    let (authorize_url, (state_nonce, binding)) = match build_identity_oauth_authorize_url(
         state,
         &provider_type,
         client_device_id,
-        crate::oauth::IdentityOAuthStateMode::Login,
-        None,
-        None,
+        IdentityOAuthStart::Login {
+            privacy_policy_version,
+        },
     )
     .await
+    {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let response = if with_consent {
+        build_auth_json_response(
+            http::StatusCode::OK,
+            json!({ "authorize_url": authorize_url }),
+            None,
+        )
+    } else {
+        redirect_to(&authorize_url, None)
+    };
+    append_oauth_login_cookie(response, &state_nonce, &binding)
 }
 
 async fn handle_oauth_bind_token(
@@ -317,9 +388,10 @@ async fn handle_oauth_bind_token(
         state,
         &provider_type,
         client_device_id,
-        crate::oauth::IdentityOAuthStateMode::Bind,
-        Some(user_id),
-        Some(session_id),
+        IdentityOAuthStart::Bind {
+            user_id,
+            session_id,
+        },
     )
     .await
     {
@@ -474,7 +546,7 @@ async fn handle_oauth_callback(
                 headers,
                 client_ip,
                 &config.frontend_callback_url,
-                stored.client_device_id,
+                &stored,
                 claims,
             )
             .await;
@@ -538,9 +610,7 @@ async fn build_identity_oauth_authorize_url(
     state: &AppState,
     provider_type: &str,
     client_device_id: String,
-    mode: crate::oauth::IdentityOAuthStateMode,
-    bind_user_id: Option<String>,
-    bind_session_id: Option<String>,
+    start: IdentityOAuthStart,
 ) -> Result<(String, (String, String)), Response<Body>> {
     let config = match crate::oauth::get_enabled_identity_oauth_provider_config(
         state,
@@ -561,39 +631,30 @@ async fn build_identity_oauth_authorize_url(
     let pkce_verifier = generate_pkce_verifier();
     let code_challenge = pkce_s256(&pkce_verifier);
     let browser_binding = generate_oauth_nonce();
-    let stored = match mode {
-        crate::oauth::IdentityOAuthStateMode::Login => {
-            crate::oauth::StoredIdentityOAuthState::login(
+    let stored = match start {
+        IdentityOAuthStart::Login {
+            privacy_policy_version,
+        } => {
+            let mut stored = crate::oauth::StoredIdentityOAuthState::login(
                 provider_type,
                 client_device_id,
                 Some(pkce_verifier),
                 Some(browser_binding_hash(&browser_binding)),
-            )
+            );
+            stored.privacy_policy_version = privacy_policy_version;
+            stored
         }
-        crate::oauth::IdentityOAuthStateMode::Bind => {
-            let Some(user_id) = bind_user_id else {
-                return Err(build_auth_error_response(
-                    http::StatusCode::BAD_REQUEST,
-                    "缺少绑定用户",
-                    false,
-                ));
-            };
-            let Some(session_id) = bind_session_id else {
-                return Err(build_auth_error_response(
-                    http::StatusCode::BAD_REQUEST,
-                    "缺少绑定会话",
-                    false,
-                ));
-            };
-            crate::oauth::StoredIdentityOAuthState::bind(
-                provider_type,
-                client_device_id,
-                Some(pkce_verifier),
-                browser_binding_hash(&browser_binding),
-                user_id,
-                session_id,
-            )
-        }
+        IdentityOAuthStart::Bind {
+            user_id,
+            session_id,
+        } => crate::oauth::StoredIdentityOAuthState::bind(
+            provider_type,
+            client_device_id,
+            Some(pkce_verifier),
+            browser_binding_hash(&browser_binding),
+            user_id,
+            session_id,
+        ),
     };
     if crate::oauth::save_identity_oauth_state(state, &stored)
         .await
@@ -626,48 +687,34 @@ async fn build_identity_oauth_authorize_url(
     Ok((authorize.authorize_url, (state_nonce, browser_binding)))
 }
 
-async fn start_identity_oauth(
-    state: &AppState,
-    provider_type: &str,
-    client_device_id: String,
-    mode: crate::oauth::IdentityOAuthStateMode,
-    bind_user_id: Option<String>,
-    bind_session_id: Option<String>,
-) -> Response<Body> {
-    let (authorize_url, browser_cookie) = match build_identity_oauth_authorize_url(
-        state,
-        provider_type,
-        client_device_id,
-        mode,
-        bind_user_id,
-        bind_session_id,
-    )
-    .await
-    {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let response = redirect_to(&authorize_url, None);
-    let (state_nonce, binding) = browser_cookie;
-    append_oauth_login_cookie(response, &state_nonce, &binding)
-}
-
 async fn complete_oauth_login(
     state: &AppState,
     headers: &http::HeaderMap,
     client_ip: std::net::IpAddr,
     frontend_callback_url: &str,
-    client_device_id: String,
+    stored: &crate::oauth::StoredIdentityOAuthState,
     claims: IdentityClaims,
 ) -> Response<Body> {
-    let user = match crate::oauth::resolve_identity_oauth_login_user(state, &claims).await {
+    let user = match crate::oauth::resolve_identity_oauth_login_user(
+        state,
+        &claims,
+        stored.privacy_policy_version.as_deref(),
+    )
+    .await
+    {
         Ok(user) if user.is_active && !user.is_deleted => user,
         Ok(_) => return redirect_oauth_error(Some(frontend_callback_url), "provider_unavailable"),
         Err(err) => return redirect_oauth_error(Some(frontend_callback_url), err.code()),
     };
-    let login_response =
-        build_auth_login_success_response(state, headers, client_ip, client_device_id, user, None)
-            .await;
+    let login_response = build_auth_login_success_response(
+        state,
+        headers,
+        client_ip,
+        stored.client_device_id.clone(),
+        user,
+        None,
+    )
+    .await;
     if login_response.status() != http::StatusCode::OK {
         return redirect_oauth_error(Some(frontend_callback_url), "provider_unavailable");
     }
