@@ -1,7 +1,10 @@
-import type { GlobalModelResponse } from '@/api/global-models'
+import type { PublicGlobalModel } from '@/api/public-models'
+import { supportedLocales, translateMessage } from '@/i18n/messages'
+import { getModelsDevPricingSourceFromConfig } from '../composables/useModelsDevPricingSources'
 
 export const ALL_MODEL_VENDOR_ID = '__all__'
 export const OTHER_MODEL_VENDOR_ID = '__other__'
+const otherVendorLabels = supportedLocales.map(locale => translateMessage('models.vendorFilter.other', locale)).join(' ')
 
 export interface ModelVendorDescriptor {
   id: string
@@ -16,6 +19,7 @@ export interface ModelVendorGroup extends ModelVendorDescriptor {
 
 interface CanonicalVendorRule extends ModelVendorDescriptor {
   pattern: RegExp
+  fallbackPattern?: RegExp
   providerIds?: string[]
 }
 
@@ -33,7 +37,8 @@ const CANONICAL_VENDOR_RULES: CanonicalVendorRule[] = [
     name: 'OpenAI',
     logoId: 'openai',
     priority: 1,
-    pattern: /(?:^|[\s/_.-])(gpt|chatgpt|codex|dall-e|sora|whisper|tts|omni-moderation|text-embedding|o[134])(?:$|[\s/_.-]|\d)/i,
+    pattern: /(?:^|[\s/_.-])(gpt|chatgpt|codex|dall-e|sora|whisper|omni-moderation|o[134])(?:$|[\s/_.-]|\d)/i,
+    fallbackPattern: /(?:^|[\s/_.-])(tts|text-embedding)(?:$|[\s/_.-]|\d)/i,
     providerIds: ['openai'],
   },
   {
@@ -113,7 +118,8 @@ const CANONICAL_VENDOR_RULES: CanonicalVendorRule[] = [
     name: 'Cohere',
     logoId: 'cohere',
     priority: 11,
-    pattern: /(?:^|[\s/_.-])(command|rerank|cohere)(?:$|[\s/_.-]|\d)/i,
+    pattern: /(?:^|[\s/_.-])(command|cohere)(?:$|[\s/_.-]|\d)/i,
+    fallbackPattern: /(?:^|[\s/_.-])rerank(?:$|[\s/_.-]|\d)/i,
     providerIds: ['cohere'],
   },
   {
@@ -163,53 +169,52 @@ const AGGREGATOR_PROVIDER_IDS = new Set([
   'chutes',
 ])
 
-type ModelVendorInput = Pick<GlobalModelResponse, 'name' | 'display_name' | 'config'>
+type ModelVendorInput = Pick<PublicGlobalModel, 'name' | 'display_name' | 'vendor_id'>
+  & Partial<Pick<PublicGlobalModel, 'config'>>
 
-export function resolveModelVendor(model: ModelVendorInput): ModelVendorDescriptor {
+type VendorView = 'catalog' | 'admin'
+
+function vendorDescriptor({ id, name, logoId, priority }: CanonicalVendorRule): ModelVendorDescriptor {
+  return { id, name, logoId, priority }
+}
+
+export function resolveModelVendor(model: ModelVendorInput, view: VendorView = 'catalog'): ModelVendorDescriptor {
   const searchable = `${model.name || ''} ${model.display_name || ''}`.trim()
-  for (const rule of CANONICAL_VENDOR_RULES) {
-    if (rule.pattern.test(searchable)) {
-      return {
-        id: rule.id,
-        name: rule.name,
-        logoId: rule.logoId,
-        priority: rule.priority,
-      }
-    }
-  }
+  const family = CANONICAL_VENDOR_RULES.find(rule => rule.pattern.test(searchable))
+  if (family) return vendorDescriptor(family)
 
-  const pricingSource = model.config?.pricing_source as {
+  // Admins can also open the user catalog with a full config in the response.
+  const config = view === 'admin' ? model.config : undefined
+  const legacySource = config?.pricing_source as {
     provider_id?: string | null
     provider_name?: string | null
   } | undefined
-  const rawProviderId = typeof pricingSource?.provider_id === 'string'
-    ? pricingSource.provider_id.trim().toLowerCase()
-    : ''
+  const vendorId = model.vendor_id ?? getModelsDevPricingSourceFromConfig(config)?.provider_id
+  const providerId = vendorId ?? legacySource?.provider_id
+  const rawProviderId = typeof providerId === 'string' ? providerId.trim().toLowerCase() : ''
 
   if (rawProviderId) {
     const matchedByProvider = CANONICAL_VENDOR_RULES.find(rule =>
       rule.providerIds?.includes(rawProviderId),
     )
-    if (matchedByProvider) {
-      return {
-        id: matchedByProvider.id,
-        name: matchedByProvider.name,
-        logoId: matchedByProvider.logoId,
-        priority: matchedByProvider.priority,
-      }
-    }
-    if (!AGGREGATOR_PROVIDER_IDS.has(rawProviderId)) {
-      const displayName = typeof pricingSource?.provider_name === 'string' && pricingSource.provider_name.trim()
-        ? pricingSource.provider_name.trim()
+    if (matchedByProvider) return vendorDescriptor(matchedByProvider)
+    // Preserve custom labels from older admin configurations only.
+    if (!vendorId && !AGGREGATOR_PROVIDER_IDS.has(rawProviderId)) {
+      const displayName = typeof legacySource?.provider_name === 'string' && legacySource.provider_name.trim()
+        ? legacySource.provider_name.trim()
         : rawProviderId
       return {
         id: rawProviderId,
         name: displayName,
-        logoId: rawProviderId,
+        logoId: null,
         priority: 100,
       }
     }
   }
+
+  // Generic capabilities are weaker hints than a family name or a known vendor.
+  const fallback = CANONICAL_VENDOR_RULES.find(rule => rule.fallbackPattern?.test(searchable))
+  if (fallback) return vendorDescriptor(fallback)
 
   return {
     id: OTHER_MODEL_VENDOR_ID,
@@ -219,10 +224,29 @@ export function resolveModelVendor(model: ModelVendorInput): ModelVendorDescript
   }
 }
 
-export function buildModelVendorGroups(models: ModelVendorInput[]): ModelVendorGroup[] {
+export function filterModelsByVendorAndSearch<T extends ModelVendorInput>(
+  models: T[],
+  vendorId: string,
+  search: string,
+  view: VendorView = 'catalog',
+): T[] {
+  const keywords = search.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (vendorId === ALL_MODEL_VENDOR_ID && !keywords.length) return models
+
+  return models.filter(model => {
+    const vendor = resolveModelVendor(model, view)
+    if (vendorId !== ALL_MODEL_VENDOR_ID && vendor.id !== vendorId) return false
+    if (!keywords.length) return true
+    const label = vendor.id === OTHER_MODEL_VENDOR_ID ? otherVendorLabels : vendor.name
+    const text = `${model.name} ${model.display_name || ''} ${label}`.toLowerCase()
+    return keywords.every(keyword => text.includes(keyword))
+  })
+}
+
+export function buildModelVendorGroups(models: ModelVendorInput[], view: VendorView = 'catalog'): ModelVendorGroup[] {
   const map = new Map<string, ModelVendorGroup>()
   for (const model of models) {
-    const vendor = resolveModelVendor(model)
+    const vendor = resolveModelVendor(model, view)
     const existing = map.get(vendor.id)
     if (existing) {
       existing.count += 1

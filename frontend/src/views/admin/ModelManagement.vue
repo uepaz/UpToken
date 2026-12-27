@@ -557,7 +557,7 @@ import type { TieredPricingConfig } from '@/api/endpoints/types'
 import {
   ALL_MODEL_VENDOR_ID,
   buildModelVendorGroups,
-  resolveModelVendor,
+  filterModelsByVendorAndSearch,
 } from '@/features/models/utils/modelVendorFilter'
 import { useModelsDevPricingSourceMigration } from '@/features/models/composables/useModelsDevPricingSourceMigration'
 import {
@@ -728,27 +728,11 @@ const capabilityFilters = ref({
 })
 
 // 按厂商分组统计（基于全量已加载模型）
-const vendorGroups = computed(() => buildModelVendorGroups(globalModels.value))
+const vendorGroups = computed(() => buildModelVendorGroups(globalModels.value, 'admin'))
 
 // 筛选后的模型列表
 const filteredGlobalModels = computed(() => {
-  let result = globalModels.value
-
-  // 厂商筛选
-  if (selectedVendorId.value !== ALL_MODEL_VENDOR_ID) {
-    result = result.filter(m => resolveModelVendor(m).id === selectedVendorId.value)
-  }
-
-  // 搜索筛选（支持空格分隔的多关键词 AND 搜索）
-  const trimmedSearch = searchQuery.value.trim().toLowerCase()
-  if (trimmedSearch) {
-    const keywords = trimmedSearch.split(/\s+/).filter(Boolean)
-    result = result.filter(m => {
-      const vendor = resolveModelVendor(m)
-      const searchableText = `${m.name} ${m.display_name || ''} ${vendor.name}`.toLowerCase()
-      return keywords.every(keyword => searchableText.includes(keyword))
-    })
-  }
+  let result = filterModelsByVendorAndSearch(globalModels.value, selectedVendorId.value, searchQuery.value, 'admin')
 
   // 能力筛选
   if (capabilityFilters.value.streaming) {

@@ -273,6 +273,14 @@ describe('ModelManagement model status column and reset action', () => {
       },
     ]
 
+    models.push({
+      ...models[2],
+      id: 'gm-private',
+      name: 'private-alias',
+      display_name: 'Private Alias',
+      config: { pricing_source: { provider_id: 'internal-channel', provider_name: 'Corporate AI' } },
+    })
+
     apiMocks.listGlobalModels.mockResolvedValue({ models, total: models.length })
 
     container = document.createElement('div')
@@ -292,7 +300,15 @@ describe('ModelManagement model status column and reset action', () => {
     expect(anthropicTab).not.toBeNull()
     expect(openaiTab).not.toBeNull()
     expect(otherTab).not.toBeNull()
-    expect(container.querySelectorAll('tbody tr')).toHaveLength(3)
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(4)
+
+    const customTab = container.querySelector<HTMLButtonElement>('[data-testid="model-vendor-tab-internal-channel"]')!
+    expect(customTab.textContent).toContain('Corporate AI')
+    expect(customTab.querySelector('img')).toBeNull()
+    customTab.click()
+    await nextTick()
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(1)
+    expect(container.querySelector('tbody')?.textContent).toContain('Private Alias')
 
     anthropicTab!.click()
     await nextTick()
@@ -305,6 +321,6 @@ describe('ModelManagement model status column and reset action', () => {
     anthropicTab!.click()
     await nextTick()
     expect(allTab?.getAttribute('aria-selected')).toBe('true')
-    expect(container.querySelectorAll('tbody tr')).toHaveLength(3)
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(4)
   })
 })
