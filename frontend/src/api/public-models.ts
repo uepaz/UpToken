@@ -9,6 +9,7 @@ export interface PublicGlobalModel {
   id: string
   name: string
   display_name: string | null
+  vendor_id?: string | null
   is_active: boolean
   // 阶梯计费配置
   default_tiered_pricing: TieredPricingConfig | null

@@ -23,10 +23,39 @@ const USERS_ME_MODEL_CATALOG_UNAVAILABLE_DETAIL: &str = "用户模型目录暂�
 const USERS_ME_PROVIDER_CATALOG_UNAVAILABLE_DETAIL: &str = "用户提供商目录暂不可用";
 const USERS_ME_ENDPOINT_STATUS_UNAVAILABLE_DETAIL: &str = "用户端点健康数据暂不可用";
 
+// Only public model families may cross the user boundary. Pricing sources can
+// also name aggregators or private channels, so never forward a raw provider ID.
+fn public_model_vendor_id(config: &serde_json::Value) -> Option<&'static str> {
+    let provider = ["models_dev_pricing_source", "pricing_source"]
+        .into_iter()
+        .filter_map(|key| config.get(key)?.get("provider_id")?.as_str())
+        .map(str::trim)
+        .find(|id| !id.is_empty())?;
+    match provider.to_ascii_lowercase().as_str() {
+        "anthropic" => Some("anthropic"),
+        "openai" => Some("openai"),
+        "google" => Some("google"),
+        "deepseek" => Some("deepseek"),
+        "xai" => Some("xai"),
+        "alibaba" | "alibaba-cn" | "dashscope" => Some("alibaba"),
+        "zhipuai" | "zhipu" => Some("zhipuai"),
+        "moonshotai" | "moonshotai-cn" => Some("moonshotai"),
+        "minimax" | "minimax-cn" => Some("minimax"),
+        "mistral" => Some("mistral"),
+        "llama" | "meta" => Some("llama"),
+        "cohere" => Some("cohere"),
+        "perplexity" => Some("perplexity"),
+        "stepfun" => Some("stepfun"),
+        "volcengine" | "bytedance" => Some("volcengine"),
+        _ => None,
+    }
+}
+
 fn build_users_me_available_model_payload(
     model: StoredPublicGlobalModel,
     hide_mapping_config: bool,
 ) -> serde_json::Value {
+    let vendor_id = model.config.as_ref().and_then(public_model_vendor_id);
     let (default_tiered_pricing, supported_capabilities, config) = if hide_mapping_config {
         (
             sanitize_public_tiered_pricing(model.default_tiered_pricing),
@@ -44,6 +73,7 @@ fn build_users_me_available_model_payload(
         "id": model.id,
         "name": model.name,
         "display_name": model.display_name,
+        "vendor_id": vendor_id,
         "is_active": model.is_active,
         "default_price_per_request": model.default_price_per_request,
         "default_tiered_pricing": default_tiered_pricing,
@@ -557,4 +587,52 @@ pub(super) async fn handle_users_me_endpoint_status_get(
             .collect(),
     ))
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn available_models_expose_only_public_vendor_metadata_for_aliases() {
+        let model = StoredPublicGlobalModel::new(
+            "gm-alias".into(),
+            "my-internal-model".into(),
+            None,
+            true,
+            None,
+            None,
+            None,
+            Some(json!({
+                "description": "Public description",
+                "models_dev_pricing_source": {
+                    "provider_id": " OpenAI ",
+                    "provider_name": "Private channel",
+                    "model_id": "upstream-model"
+                },
+                "pricing_source": {"provider_id": "google"},
+                "model_mappings": ["private-mapping"]
+            })),
+            0,
+        )
+        .unwrap();
+        let payload = build_users_me_available_model_payload(model, true);
+        assert_eq!(payload["vendor_id"], "openai");
+        assert_eq!(
+            payload["config"],
+            json!({"description": "Public description"})
+        );
+    }
+
+    #[test]
+    fn available_models_handle_legacy_sources_and_exclude_aggregators() {
+        let mut config = json!({"pricing_source": {"provider_id": "dashscope"}});
+        assert_eq!(public_model_vendor_id(&config), Some("alibaba"));
+        config["models_dev_pricing_source"] = json!({"provider_id": " "});
+        assert_eq!(public_model_vendor_id(&config), Some("alibaba"));
+        for provider in ["openrouter", "siliconflow", "azure", "internal-channel"] {
+            config["models_dev_pricing_source"] = json!({"provider_id": provider});
+            assert_eq!(public_model_vendor_id(&config), None);
+        }
+    }
 }

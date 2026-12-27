@@ -33,6 +33,14 @@
         </div>
       </div>
 
+      <!-- 顶部厂商 Logo 模型筛选 -->
+      <ModelVendorFilterBar
+        v-if="vendorGroups.length > 0"
+        v-model="selectedVendorId"
+        :groups="vendorGroups"
+        :total-count="models.length"
+      />
+
       <div class="overflow-x-auto">
         <Table class="hidden xl:table table-fixed w-full">
           <TableHeader>
@@ -162,7 +170,20 @@
 
         <!-- 移动端卡片列表 -->
         <div
-          v-if="!loading && filteredModels.length > 0"
+          v-if="loading"
+          class="xl:hidden py-12"
+        >
+          <Loader2 class="w-6 h-6 animate-spin mx-auto" />
+        </div>
+        <div
+          v-else-if="!filteredModels.length"
+          role="status"
+          class="xl:hidden text-center py-12 text-muted-foreground"
+        >
+          {{ t('ui.noMatchingModelsFound') }}
+        </div>
+        <div
+          v-else
           class="xl:hidden divide-y divide-border/40"
         >
           <div
@@ -281,6 +302,12 @@ import { formatUsageCount } from '@/utils/format'
 import { meApi } from '@/api/me'
 import UserModelDetailDrawer from '@/features/models/components/UserModelDetailDrawer.vue'
 import ModelStatusMiniBar from '@/features/models/components/ModelStatusMiniBar.vue'
+import ModelVendorFilterBar from '@/features/models/components/ModelVendorFilterBar.vue'
+import {
+  ALL_MODEL_VENDOR_ID,
+  buildModelVendorGroups,
+  filterModelsByVendorAndSearch,
+} from '@/features/models/utils/modelVendorFilter'
 import { useRowClick } from '@/composables/useRowClick'
 import { log } from '@/utils/logger'
 import { parseApiError } from '@/utils/errorParser'
@@ -298,6 +325,7 @@ const { copyToClipboard } = useClipboard()
 // 状态
 const loading = ref(false)
 const searchQuery = ref('')
+const selectedVendorId = ref(ALL_MODEL_VENDOR_ID)
 const models = ref<PublicGlobalModel[]>([])
 
 // 抽屉状态
@@ -313,34 +341,36 @@ function openModelDetail(model: PublicGlobalModel, event: MouseEvent) {
   drawerOpen.value = true
 }
 
+// 按厂商分组统计（基于全量已加载模型）
+const vendorGroups = computed(() => buildModelVendorGroups(models.value))
+
 // 筛选后的模型列表
-const filteredModels = computed(() => {
-  let result = models.value
-
-  // 搜索（支持空格分隔的多关键词 AND 搜索）
-  if (searchQuery.value) {
-    const keywords = searchQuery.value.toLowerCase().split(/\s+/).filter(k => k.length > 0)
-    result = result.filter(m => {
-      const searchableText = `${m.name} ${m.display_name || ''}`.toLowerCase()
-      return keywords.every(keyword => searchableText.includes(keyword))
-    })
-  }
-
-  return result
-})
+const filteredModels = computed(() =>
+  filterModelsByVendorAndSearch(models.value, selectedVendorId.value, searchQuery.value),
+)
 
 // 分页
 const { currentPage, pageSize, pageItems: paginatedModels, resetPage } = useClientPagination(filteredModels)
 
-// 搜索变化时重置到第一页
-watch(searchQuery, resetPage)
+// 搜索或厂商变化时重置到第一页
+watch([searchQuery, selectedVendorId], resetPage)
+
+// 刷新后若已选厂商不再存在则重置为全部
+watch(vendorGroups, (groups) => {
+  if (
+    selectedVendorId.value !== ALL_MODEL_VENDOR_ID
+    && !groups.some(group => group.id === selectedVendorId.value)
+  ) {
+    selectedVendorId.value = ALL_MODEL_VENDOR_ID
+  }
+})
 
 async function loadModels() {
   loading.value = true
   try {
     // 使用用户认证端点，只获取用户有权限使用的模型
     const response = await meApi.getAvailableModels({ limit: 1000, include_model_status: true })
-    models.value = (response.models || []) as PublicGlobalModel[]
+    models.value = response.models || []
   } catch (err: unknown) {
     log.error('加载模型失败:', err)
     showError(parseApiError(err, ''), t('ui.failedToLoadModels'))

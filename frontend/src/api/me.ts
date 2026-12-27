@@ -2,7 +2,7 @@ import type { StreamTiming } from './usageRecords'
 import apiClient from './client'
 import type { ImageProgress } from './requestTrace'
 import type { ActivityHeatmap } from '@/types/activity'
-import type { TieredPricingConfig } from './endpoints/types'
+import type { PublicGlobalModelListResponse } from './public-models'
 import { cachedRequest, buildCacheKey } from '@/utils/cache'
 import type { BillingSummary } from './auth'
 import type { UserSession } from '@/types/session'
@@ -508,38 +508,8 @@ export const meApi = {
     standalone_key_id?: string
     search?: string
     include_model_status?: boolean
-  }): Promise<{
-    models: Array<{
-      id: string
-      name: string
-      display_name: string | null
-      is_active: boolean
-      default_price_per_request: number | null
-      default_tiered_pricing: TieredPricingConfig | null
-      supported_capabilities: string[] | null
-      supports_embedding?: boolean | null
-      config: Record<string, unknown> | null
-      usage_count: number
-      model_status?: import('./endpoints/types').ModelRuntimeStatus | null
-    }>
-    total: number
-  }> {
-    const response = await apiClient.get<{
-    models: Array<{
-      id: string
-      name: string
-      display_name: string | null
-      is_active: boolean
-      default_price_per_request: number | null
-      default_tiered_pricing: TieredPricingConfig | null
-      supported_capabilities: string[] | null
-      supports_embedding?: boolean | null
-      config: Record<string, unknown> | null
-      usage_count: number
-      model_status?: import('./endpoints/types').ModelRuntimeStatus | null
-    }>
-    total: number
-  }>('/api/users/me/available-models', { params })
+  }): Promise<PublicGlobalModelListResponse> {
+    const response = await apiClient.get<PublicGlobalModelListResponse>('/api/users/me/available-models', { params })
     return response.data
   },
 
