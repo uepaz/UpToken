@@ -850,6 +850,7 @@ async fn dashboard_load_user_counts(
         .aggregate_usage_audits(&UsageAuditAggregationQuery {
             created_from_unix_secs,
             created_until_unix_secs,
+            user_id: None,
             group_by: UsageAuditAggregationGroupBy::User,
             limit: 10_000,
             exclude_reserved_provider_labels: false,
@@ -867,6 +868,7 @@ async fn dashboard_load_online_user_count(
         .aggregate_usage_audits(&UsageAuditAggregationQuery {
             created_from_unix_secs: now_unix_secs.saturating_sub(DASHBOARD_ONLINE_USER_WINDOW_SECS),
             created_until_unix_secs: now_unix_secs.saturating_add(1),
+            user_id: None,
             group_by: UsageAuditAggregationGroupBy::User,
             limit: DASHBOARD_ONLINE_USER_AGGREGATION_LIMIT,
             exclude_reserved_provider_labels: false,

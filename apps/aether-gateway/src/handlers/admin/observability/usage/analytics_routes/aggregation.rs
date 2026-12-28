@@ -183,6 +183,7 @@ pub(super) async fn build_admin_usage_aggregation_stats_response(
         .aggregate_usage_audits(&UsageAuditAggregationQuery {
             created_from_unix_secs,
             created_until_unix_secs,
+            user_id: query_param_value(query, "user_id"),
             group_by: group_by_query,
             limit,
             exclude_reserved_provider_labels,

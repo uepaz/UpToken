@@ -1499,6 +1499,7 @@ impl UsageReadRepository for InMemoryUsageReadRepository {
         {
             if item.created_at_unix_ms < query.created_from_unix_secs
                 || item.created_at_unix_ms >= query.created_until_unix_secs
+                || (query.user_id.is_some() && item.user_id != query.user_id)
                 || matches!(item.status.as_str(), "pending" | "streaming")
                 || (query.exclude_reserved_provider_labels
                     && usage_provider_aggregation_identity(item).is_none())

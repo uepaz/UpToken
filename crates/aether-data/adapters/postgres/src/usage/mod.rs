@@ -7852,6 +7852,7 @@ WITH filtered_usage AS (
   WHERE "usage".created_at >= TO_TIMESTAMP($1::double precision)
     AND "usage".created_at < TO_TIMESTAMP($2::double precision)
     AND "usage".status NOT IN ('pending', 'streaming')
+    AND ($4::varchar IS NULL OR "usage".user_id = $4)
     {provider_extra_where}
     {filtered_extra_where}
 ),
@@ -7942,6 +7943,7 @@ LIMIT $3
                     query.limit
                 ))
             })?)
+            .bind(query.user_id.as_deref())
             .fetch(&self.pool);
 
         let mut items = Vec::new();
@@ -7955,7 +7957,8 @@ LIMIT $3
         &self,
         query: &UsageAuditAggregationQuery,
     ) -> Result<Vec<StoredUsageAuditAggregation>, DataLayerError> {
-        if matches!(query.group_by, UsageAuditAggregationGroupBy::User) {
+        // Daily totals by dimension do not retain the user scope.
+        if query.user_id.is_some() || matches!(query.group_by, UsageAuditAggregationGroupBy::User) {
             return self.aggregate_usage_audits_raw(query).await;
         }
         if matches!(query.group_by, UsageAuditAggregationGroupBy::Provider) {
@@ -7984,9 +7987,8 @@ LIMIT $3
                 .aggregate_usage_audits_raw(&UsageAuditAggregationQuery {
                     created_from_unix_secs: dashboard_utc_to_unix_secs(raw_start),
                     created_until_unix_secs: dashboard_utc_to_unix_secs(raw_end),
-                    group_by: query.group_by,
                     limit: raw_merge_limit,
-                    exclude_reserved_provider_labels: query.exclude_reserved_provider_labels,
+                    ..query.clone()
                 })
                 .await?;
             absorb_usage_audit_aggregation_rows(&mut grouped, raw);
@@ -8006,9 +8008,8 @@ LIMIT $3
                 .aggregate_usage_audits_raw(&UsageAuditAggregationQuery {
                     created_from_unix_secs: dashboard_utc_to_unix_secs(raw_start),
                     created_until_unix_secs: dashboard_utc_to_unix_secs(raw_end),
-                    group_by: query.group_by,
                     limit: raw_merge_limit,
-                    exclude_reserved_provider_labels: query.exclude_reserved_provider_labels,
+                    ..query.clone()
                 })
                 .await?;
             absorb_usage_audit_aggregation_rows(&mut grouped, raw);

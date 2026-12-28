@@ -1121,6 +1121,7 @@ async fn provider_aggregation_skips_unknown_provider_labels() {
         .aggregate_usage_audits(&UsageAuditAggregationQuery {
             created_from_unix_secs: 0,
             created_until_unix_secs: 1_000,
+            user_id: None,
             group_by: UsageAuditAggregationGroupBy::Provider,
             limit: 10,
             exclude_reserved_provider_labels: false,
@@ -1194,6 +1195,7 @@ async fn unmetered_session_audit_counts_lifecycle_without_token_or_cost_contribu
         .aggregate_usage_audits(&UsageAuditAggregationQuery {
             created_from_unix_secs: 0,
             created_until_unix_secs: 1_000,
+            user_id: None,
             group_by: UsageAuditAggregationGroupBy::Model,
             limit: 10,
             exclude_reserved_provider_labels: false,
@@ -1256,6 +1258,7 @@ async fn aggregation_can_skip_unknown_provider_records_for_model_and_api_format(
         .aggregate_usage_audits(&UsageAuditAggregationQuery {
             created_from_unix_secs: 0,
             created_until_unix_secs: 1_000,
+            user_id: None,
             group_by: UsageAuditAggregationGroupBy::Model,
             limit: 10,
             exclude_reserved_provider_labels: true,
@@ -1270,6 +1273,7 @@ async fn aggregation_can_skip_unknown_provider_records_for_model_and_api_format(
         .aggregate_usage_audits(&UsageAuditAggregationQuery {
             created_from_unix_secs: 0,
             created_until_unix_secs: 1_000,
+            user_id: None,
             group_by: UsageAuditAggregationGroupBy::ApiFormat,
             limit: 10,
             exclude_reserved_provider_labels: true,
