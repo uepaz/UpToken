@@ -37,16 +37,16 @@
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-if="rows.length === 0">
+          <TableRow v-if="loading || rows.length === 0">
             <TableCell
               :colspan="5 + extraColumns.length"
               class="text-center py-6 text-muted-foreground px-2"
             >
-              {{ emptyText }}
+              {{ loading ? t('ui.loading') : emptyText }}
             </TableCell>
           </TableRow>
           <TableRow
-            v-for="row in rows"
+            v-for="row in loading ? [] : rows"
             :key="row.key"
           >
             <TableCell class="font-medium py-2 px-2">
@@ -113,6 +113,7 @@ withDefaults(defineProps<{
   emptyText: string
   rows: UsageStatsRow[]
   isAdmin: boolean
+  loading?: boolean
   extraColumns?: UsageStatsExtraColumn[]
 }>(), {
   extraColumns: () => [],

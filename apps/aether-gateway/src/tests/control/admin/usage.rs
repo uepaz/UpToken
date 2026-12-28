@@ -693,6 +693,44 @@ async fn gateway_handles_admin_usage_aggregation_stats_locally_with_trusted_admi
     assert_eq!(api_format_items[0]["output_tokens"], 40);
     assert_eq!(api_format_items[1]["api_format"], "claude:messages");
     assert_eq!(api_format_items[1]["output_tokens"], 20);
+
+    // Both users share the first bucket. Filtering must happen before aggregation.
+    for (dimension, expected) in [
+        ("model", "gpt-5"),
+        ("provider", "OpenAI"),
+        ("api_format", "openai:chat"),
+    ] {
+        let url = format!(
+            "{gateway_url}/api/admin/usage/aggregation/stats?group_by={dimension}&start_date=2024-03-21&end_date=2024-03-22&tz_offset_minutes=0"
+        );
+        let scoped: Vec<serde_json::Value> =
+            admin_request(reqwest::Client::new().get(format!("{url}&user_id=user-1")))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+        assert_eq!(scoped.len(), 1, "{dimension}");
+        assert_eq!(scoped[0][dimension], expected);
+        assert_eq!(scoped[0]["request_count"], 1);
+        assert_eq!(scoped[0]["output_tokens"], 30);
+        assert_eq!(scoped[0]["total_cost"], 0.3);
+
+        let empty: Vec<serde_json::Value> =
+            admin_request(reqwest::Client::new().get(format!("{url}&user_id=missing")))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+        assert!(empty.is_empty(), "{dimension}");
+    }
     assert_eq!(*upstream_hits.lock().expect("mutex should lock"), 0);
 
     gateway_handle.abort();

@@ -86,6 +86,7 @@ beforeEach(() => {
   }])
   mocks.useUsageData.mockReturnValue({
     isLoadingRecords: ref(false),
+    isLoadingStats: ref(false),
     providerStats: ref([]),
     apiFormatStats: ref([]),
     currentRecords: records,

@@ -6,7 +6,7 @@
       defer
     >
       <button
-        v-if="!hasScopedRecordFilters"
+        v-if="!hasRecordOnlyFilters"
         class="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/50 transition"
         :title="statsExpanded ? t('ui.collapseUsageAnalysis') : t('ui.expandUsageAnalysis')"
         @click="statsExpanded = !statsExpanded"
@@ -24,7 +24,7 @@
 
     <!-- 用量分析面板（可折叠） -->
     <div
-      v-if="statsExpanded && !hasScopedRecordFilters"
+      v-if="statsExpanded && !hasRecordOnlyFilters"
       class="space-y-4"
     >
       <!-- 活跃度热图 + 请求间隔时间线 -->
@@ -47,19 +47,29 @@
       </div>
 
       <!-- 管理员：模型 + 提供商 + API格式（3列） -->
+      <p
+        v-if="isAdminPage && filterUser !== '__all__'"
+        class="break-words text-xs text-muted-foreground"
+      >
+        {{ overviewT('统计范围', 'Analysis scope') }} · {{ analysisUser }} · {{ analysisPeriod }}
+      </p>
       <div
         v-if="isAdminPage"
         class="grid grid-cols-1 lg:grid-cols-3 gap-4"
+        :aria-busy="adminAnalysisLoading"
       >
         <UsageModelTable
+          :loading="adminAnalysisLoading"
           :data="enhancedModelStats"
           :is-admin="authStore.canAccessAdmin"
         />
         <UsageProviderTable
+          :loading="adminAnalysisLoading"
           :data="providerStats"
           :is-admin="authStore.canAccessAdmin"
         />
         <UsageApiFormatTable
+          :loading="adminAnalysisLoading"
           :data="apiFormatStats"
           :is-admin="authStore.canAccessAdmin"
         />
@@ -229,7 +239,7 @@ import type { UserOption } from '@/features/usage/components/UsageRecordsTable.v
 import { log } from '@/utils/logger'
 import type { ActivityHeatmap } from '@/types/activity'
 import { useToast } from '@/composables/useToast'
-import { queryString, rangeFromQuery, presetRange } from '@/features/overview/query'
+import { browserTimezone, queryString, rangeFromQuery, presetRange, zonedInput } from '@/features/overview/query'
 import { useOverviewI18n } from '@/features/overview/i18n'
 import { attributionLabel } from '@/features/overview/format'
 import { Button } from '@/components/ui'
@@ -274,9 +284,11 @@ const filterRequestType = ref('')
 const filterIsStream = ref<boolean | undefined>()
 const filterFormatConversion = ref<boolean | undefined>()
 const filterSlowThreshold = ref<number | undefined>()
+// 只有用户和时间范围能同时用于三张分析表。
+const hasRecordOnlyFilters = computed(() => isAdminPage.value && Object.entries(getCurrentFilters())
+  .some(([key, value]) => key !== 'user_id' && value !== undefined))
 const hasScopedRecordFilters = computed(() => isAdminPage.value && (
-  filterSearch.value.trim() !== '' || [filterUser.value, filterModel.value, filterProvider.value, filterApiFormat.value, filterStatus.value, filterClientFamily.value].some(value => value !== '__all__') ||
-  !!filterProviderId.value || !!filterApiKeyId.value || !!filterRequestId.value || !!filterAttribution.value || !!filterEndpointKind.value || !!filterRequestType.value || filterIsStream.value !== undefined || filterFormatConversion.value !== undefined || filterSlowThreshold.value !== undefined || hideUnknownRecords.value
+  filterUser.value !== '__all__' || hasRecordOnlyFilters.value
 ))
 function clearRecordFilters() {
   const fields = ['search', 'user_id', 'model', 'provider', 'api_format', 'status', 'client_family', 'provider_id', 'api_key_id', 'request_id', 'attribution_kind', 'endpoint_kind', 'request_type', 'is_stream', 'has_format_conversion', 'slow_threshold_ms', 'detail_id', 'page']
@@ -298,10 +310,30 @@ function clearDeepLinkFilter(key: string) { void router.replace({ query: { ...ro
 
 // 用户列表（仅管理员页面使用）
 const availableUsers = ref<UserOption[]>([])
+const analysisUser = computed(() =>
+  availableUsers.value.find(user => user.id === filterUser.value)?.username || filterUser.value,
+)
+const analysisPeriod = computed(() => {
+  const { preset, from, to, timezone, start_date, end_date } = timeRange.value
+  if (from && to) {
+    const zone = timezone || browserTimezone()
+    return [from, to].map(value => zonedInput(value, zone).replace('T', ' ')).join(' – ')
+  }
+  if (start_date) return [start_date, end_date].filter(Boolean).join(' – ')
+  const labels: Record<string, string> = {
+    today: t('ui.today'),
+    yesterday: t('ui.yesterday'),
+    last7days: t('ui.last7Days'),
+    last30days: t('ui.last30Days'),
+    last90days: t('ui.last90Days'),
+  }
+  return labels[preset ?? ''] ?? overviewT('默认时间范围', 'Default time range')
+})
 
 // 使用 composables
 const {
   isLoadingRecords,
+  isLoadingStats,
   providerStats,
   apiFormatStats,
   currentRecords,
@@ -312,6 +344,13 @@ const {
   loadStats,
   loadRecords
 } = useUsageData({ isAdminPage })
+
+// 记录请求先于统计请求，等待记录时也不能显示上一用户或时间段的数据。
+const analysisScope = computed(() => JSON.stringify(getCurrentStatsFilters()))
+const requestedAnalysisScope = ref('')
+const adminAnalysisLoading = computed(() =>
+  isLoadingStats.value || requestedAnalysisScope.value !== analysisScope.value,
+)
 
 // 热力图状态
 const activityHeatmapData = ref<ActivityHeatmap | null>(null)
@@ -370,6 +409,7 @@ async function refreshAdminAnalytics(options: { force?: boolean; preserveOnFailu
     let hasSuccessfulRefresh = false
 
     try {
+      requestedAnalysisScope.value = analysisScope.value
       const hadFailure = await loadStats(getCurrentStatsFilters(), {
         force: options.force,
         preserveOnFailure: options.preserveOnFailure,

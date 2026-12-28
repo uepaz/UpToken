@@ -1442,6 +1442,7 @@ pub enum UsageAuditAggregationGroupBy {
 pub struct UsageAuditAggregationQuery {
     pub created_from_unix_secs: u64,
     pub created_until_unix_secs: u64,
+    pub user_id: Option<String>,
     pub group_by: UsageAuditAggregationGroupBy,
     pub limit: usize,
     pub exclude_reserved_provider_labels: bool,
